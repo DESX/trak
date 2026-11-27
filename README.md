@@ -29,7 +29,7 @@ status: failed
 ==[ builds.0.status.0 3 20261113T090002.000Z ]==PAAGABBACABADBBDBDBABBAEABAF
 ```
 
-Each `==[ … ]==` footer names the item its append wrote, such as `builds.0.status.0`. Its trailing letters are lengths and pointers: the new item and the path above it to the root, written by **path copying**, so every unchanged part of the tree is reached through pointers to earlier appends. The format is specified in [SPEC.md](SPEC.md), and [docs/DECISIONS.md](docs/DECISIONS.md) records where it differs from the draft it started from.
+Each `==[ … ]==` footer names the item its append wrote, such as `builds.0.status.0`. Its trailing letters are lengths and pointers: the new item and the path above it to the root, written by **path copying**, so every unchanged part of the tree is reached through pointers to earlier appends. The format is specified in [SPEC.md](SPEC.md), and [docs/DECISIONS.md](docs/DECISIONS.md) records where it differs from the draft it started from. Coming from trak 1.0 or 1.1, with one file per session? See [docs/MIGRATING.md](docs/MIGRATING.md).
 
 The reference application is [Sophie](docs/sophie.md), an agent harness that keeps all its state, configuration included, in one trak file.
 
