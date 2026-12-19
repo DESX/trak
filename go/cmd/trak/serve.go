@@ -131,7 +131,7 @@ type fileEntry struct {
 	Size     int64  `json:"size"`
 	Modified string `json:"modified"`
 	Desc     string `json:"desc"`  // the schema's file description, or its root's
-	Error    string `json:"error"` // why the header can't be read
+	Error    string `json:"error"` // why the file can't be read
 }
 
 func (s *server) list(w http.ResponseWriter, r *http.Request) {
@@ -165,7 +165,7 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 			out.Dirs = append(out.Dirs, name)
 		case info.Mode().IsRegular() && strings.HasSuffix(name, ".trak"):
 			e := fileEntry{Name: name, Size: info.Size(), Modified: info.ModTime().UTC().Format(time.RFC3339)}
-			e.Desc, e.Error = describe(real, info.Size())
+			e.Desc, e.Error = describe(real)
 			out.Files = append(out.Files, e)
 		}
 	}
@@ -176,17 +176,14 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(out)
 }
 
-// describe returns a file's description from its schema header.
-func describe(name string, size int64) (desc, problem string) {
-	fh, err := os.Open(name)
+// describe returns a file's description from its schema.
+func describe(name string) (desc, problem string) {
+	f, err := trak.Open(name)
 	if err != nil {
 		return "", err.Error()
 	}
-	defer fh.Close()
-	sc, err := trak.ReadSchema(fh, size)
-	if err != nil {
-		return "", err.Error()
-	}
+	defer f.Close()
+	sc := f.Schema()
 	if sc.Desc != "" {
 		return sc.Desc, ""
 	}

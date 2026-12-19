@@ -1,8 +1,8 @@
 // Command sophie-gen writes a synthetic Sophie log (docs/sophie.md): hundreds
 // of interleaved sessions with stand-in prompts, replies and outputs, and
-// every event list of the schema exercised. Output depends only on the flags.
+// every list of the schema exercised. Output depends only on the flags.
 //
-//	sophie-gen [--size 5GB] [--seed 1] [--policy reference|delta] OUT.trak
+//	sophie-gen [--size 5GB] [--seed 1] OUT.trak
 package main
 
 import (
@@ -13,17 +13,15 @@ import (
 	"strings"
 	"time"
 
-	trak "github.com/desx/trak/go"
 	"github.com/desx/trak/go/internal/sophie"
 )
 
 func main() {
-	size := flag.String("size", "100MB", "target size: about this many bytes with the reference policy")
+	size := flag.String("size", "100MB", "about how many bytes to write")
 	seed := flag.Uint64("seed", 1, "random seed")
-	policy := flag.String("policy", "reference", "writer policy: reference or delta")
 	quiet := flag.Bool("q", false, "no progress")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: sophie-gen [--size 5GB] [--seed 1] [--policy reference|delta] OUT.trak")
+		fmt.Fprintln(os.Stderr, "usage: sophie-gen [--size 5GB] [--seed 1] OUT.trak")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -35,10 +33,6 @@ func main() {
 	if err != nil {
 		fatal(err)
 	}
-	pol, err := trak.ParsePolicy(*policy)
-	if err != nil {
-		fatal(err)
-	}
 	var progress func(st sophie.Stats)
 	if !*quiet {
 		start := time.Now()
@@ -47,7 +41,7 @@ func main() {
 				float64(st.Bytes)/1e6, st.Appends, st.Sessions, st.Turns, time.Since(start).Seconds())
 		}
 	}
-	st, err := sophie.Generate(flag.Arg(0), sophie.Config{Size: target, Seed: *seed, Policy: pol, Progress: progress})
+	st, err := sophie.Generate(flag.Arg(0), sophie.Config{Size: target, Seed: *seed, Progress: progress})
 	if progress != nil {
 		fmt.Fprintln(os.Stderr)
 	}

@@ -35,7 +35,7 @@ func (b *lockedBuffer) String() string {
 
 func vector(t *testing.T) []byte {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("..", "..", "..", "conformance", "valid", "004-nested.trak"))
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "conformance", "valid", "004-deep.trak"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestServeFiles(t *testing.T) {
 	s, _ := newServer(dir)
 	res := fetch(t, s, "GET", "/viewer/files/a.trak", map[string]string{"Range": "bytes=0-8"})
 	body, _ := io.ReadAll(res.Body)
-	if res.StatusCode != http.StatusPartialContent || string(body) != "trak 1.2\n" {
+	if res.StatusCode != http.StatusPartialContent || string(body) != "trak 2.0\n" {
 		t.Errorf("range: %d %q", res.StatusCode, body)
 	}
 	res = fetch(t, s, "GET", "/viewer/files/sub/b.trak", nil)

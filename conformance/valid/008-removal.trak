@@ -1,0 +1,411 @@
+trak 2.0
+# A CI server.
+root ci {
+  name: list(str) = "ci",
+  builds: list(build),
+  config: {                    # settings
+    retries: list(num) = 2,
+    motto: list(text) = "Build it.
+Then \"test\" it.",
+  },
+}
+
+# One build.
+object build {
+  user: str,                   # who started it
+  status: list(enum(running, ok, failed)) = running,
+  log: text,
+  host: { name: str, cores: opt(num), os: enum(linux, windows) = linux },
+  parent: opt(path),
+  steps: list({ what: str, notes: { log: list(str) } }),
+}
+##[ schema ]##tJA
+user: u0
+--[ log ]--
+line 1
+--[ log ]--
+build 0
+--[ /log ]--
+host.name: h
+host.cores: 0
+==[ builds.0 1 20261113T090001.000Z ]==dKCbABCAA
+==[ -builds.0 2 20261113T090002.000Z ]==A
+user: u1
+--[ log ]--
+line 1
+--[ log ]--
+build 1
+--[ /log ]--
+host.name: h
+host.cores: 1
+==[ builds.1 3 20261113T090003.000Z ]==dKCbABCAA
+user: u2
+--[ log ]--
+line 1
+--[ log ]--
+build 2
+--[ /log ]--
+host.name: h
+host.cores: 2
+==[ builds.2 4 20261113T090004.000Z ]==dKCbABCAA
+user: u3
+--[ log ]--
+line 1
+--[ log ]--
+build 3
+--[ /log ]--
+host.name: h
+host.cores: 3
+==[ builds.3 5 20261113T090005.000Z ]==dKCbABCAA
+==[ -builds.1 6 20261113T090006.000Z ]==A
+user: u4
+--[ log ]--
+line 1
+--[ log ]--
+build 4
+--[ /log ]--
+host.name: h
+host.cores: 4
+==[ builds.4 7 20261113T090007.000Z ]==dKCbABCAA
+user: u5
+--[ log ]--
+line 1
+--[ log ]--
+build 5
+--[ /log ]--
+host.name: h
+host.cores: 5
+==[ builds.5 8 20261113T090008.000Z ]==dKCbABCAA
+user: u6
+--[ log ]--
+line 1
+--[ log ]--
+build 6
+--[ /log ]--
+host.name: h
+host.cores: 6
+==[ builds.6 9 20261113T090009.000Z ]==dKCbABCAA
+##[ index 9 20261113T090009.000Z ]##BAAboEDACAbhGBrLBHbiWAgXAfHAfHAgXAfHAfHAABBPBACA
+==[ -builds.3 10 20261113T090010.000Z ]==A
+user: u7
+--[ log ]--
+line 1
+--[ log ]--
+build 7
+--[ /log ]--
+host.name: h
+host.cores: 7
+==[ builds.7 11 20261113T090011.000Z ]==dKCbABCAA
+user: u8
+--[ log ]--
+line 1
+--[ log ]--
+build 8
+--[ /log ]--
+host.name: h
+host.cores: 8
+==[ builds.8 12 20261113T090012.000Z ]==dKCbABCAA
+==[ +builds.3 13 20261113T090013.000Z ]==A
+user: u9
+--[ log ]--
+line 1
+--[ log ]--
+build 9
+--[ /log ]--
+host.name: h
+host.cores: 9
+==[ builds.9 14 20261113T090014.000Z ]==dKCbABCAA
+==[ -builds.4 15 20261113T090015.000Z ]==A
+user: u10
+--[ log ]--
+line 1
+--[ log ]--
+build 10
+--[ /log ]--
+host.name: h
+host.cores: 10
+==[ builds.10 16 20261113T090016.000Z ]==dNDbBBDAA
+user: u11
+--[ log ]--
+line 1
+--[ log ]--
+build 11
+--[ /log ]--
+host.name: h
+host.cores: 11
+==[ builds.11 17 20261113T090017.000Z ]==dNDbBBDAA
+user: u12
+--[ log ]--
+line 1
+--[ log ]--
+build 12
+--[ /log ]--
+host.name: h
+host.cores: 12
+==[ builds.12 18 20261113T090018.000Z ]==dNDbBBDAA
+##[ index 18 20261113T090018.000Z ]##CblIblIdcSDAFAcvUBrLDuTDmHEgZBNcxKAgXAfHAfHAgXAfHAfHAkGAfIAgZAhDAfMAfMAABBbBBACA
+==[ -builds.6 19 20261113T090019.000Z ]==A
+user: u13
+--[ log ]--
+line 1
+--[ log ]--
+build 13
+--[ /log ]--
+host.name: h
+host.cores: 13
+==[ builds.13 20 20261113T090020.000Z ]==dNDbBBDAA
+user: u14
+--[ log ]--
+line 1
+--[ log ]--
+build 14
+--[ /log ]--
+host.name: h
+host.cores: 14
+==[ builds.14 21 20261113T090021.000Z ]==dNDbBBDAA
+user: u15
+--[ log ]--
+line 1
+--[ log ]--
+build 15
+--[ /log ]--
+host.name: h
+host.cores: 15
+==[ builds.15 22 20261113T090022.000Z ]==dNDbBBDAA
+==[ -builds.7 23 20261113T090023.000Z ]==A
+user: u16
+--[ log ]--
+line 1
+--[ log ]--
+build 16
+--[ /log ]--
+host.name: h
+host.cores: 16
+==[ builds.16 24 20261113T090024.000Z ]==dNDbBBDAA
+user: u17
+--[ log ]--
+line 1
+--[ log ]--
+build 17
+--[ /log ]--
+host.name: h
+host.cores: 17
+==[ builds.17 25 20261113T090025.000Z ]==dNDbBBDAA
+==[ +builds.7 26 20261113T090026.000Z ]==A
+user: u18
+--[ log ]--
+line 1
+--[ log ]--
+build 18
+--[ /log ]--
+host.name: h
+host.cores: 18
+==[ builds.18 27 20261113T090027.000Z ]==dNDbBBDAA
+##[ index 27 20261113T090027.000Z ]##DblUAesZDAIAemBBrLDuTDmHEgZGwPHsBHmPBQenRAgXAfHAfHAgXAfHAfHAkGAfIAgZAhDAfMAfMAlRAfMAfMABDmPAfMAhDACCenRCAebCDAABBbNBAEA
+==[ -builds.9 28 20261113T090028.000Z ]==A
+user: u19
+--[ log ]--
+line 1
+--[ log ]--
+build 19
+--[ /log ]--
+host.name: h
+host.cores: 19
+==[ builds.19 29 20261113T090029.000Z ]==dNDbBBDAA
+user: u20
+--[ log ]--
+line 1
+--[ log ]--
+build 20
+--[ /log ]--
+host.name: h
+host.cores: 20
+==[ builds.20 30 20261113T090030.000Z ]==dNDbBBDAA
+user: u21
+--[ log ]--
+line 1
+--[ log ]--
+build 21
+--[ /log ]--
+host.name: h
+host.cores: 21
+==[ builds.21 31 20261113T090031.000Z ]==dNDbBBDAA
+==[ -builds.10 32 20261113T090032.000Z ]==A
+user: u22
+--[ log ]--
+line 1
+--[ log ]--
+build 22
+--[ /log ]--
+host.name: h
+host.cores: 22
+==[ builds.22 33 20261113T090033.000Z ]==dNDbBBDAA
+user: u23
+--[ log ]--
+line 1
+--[ log ]--
+build 23
+--[ /log ]--
+host.name: h
+host.cores: 23
+==[ builds.23 34 20261113T090034.000Z ]==dNDbBBDAA
+user: u24
+--[ log ]--
+line 1
+--[ log ]--
+build 24
+--[ /log ]--
+host.name: h
+host.cores: 24
+==[ builds.24 35 20261113T090035.000Z ]==dNDbBBDAA
+==[ -builds.12 36 20261113T090036.000Z ]==A
+##[ index 36 20261113T090036.000Z ]##EblWblWgkVDALAgdXBrLDuTDmHEgZGwPHsBHmPJnEKsCMsCBJceLAfMAhDAnEAfMAfMAhEAfMAfMACCgfNCblWebCCAABBbZBADA
+user: u25
+--[ log ]--
+line 1
+--[ log ]--
+build 25
+--[ /log ]--
+host.name: h
+host.cores: 25
+==[ builds.25 37 20261113T090037.000Z ]==dNDbBBDAA
+user: u26
+--[ log ]--
+line 1
+--[ log ]--
+build 26
+--[ /log ]--
+host.name: h
+host.cores: 26
+==[ builds.26 38 20261113T090038.000Z ]==dNDbBBDAA
+==[ +builds.12 39 20261113T090039.000Z ]==A
+user: u27
+--[ log ]--
+line 1
+--[ log ]--
+build 27
+--[ /log ]--
+host.name: h
+host.cores: 27
+==[ builds.27 40 20261113T090040.000Z ]==dNDbBBDAA
+==[ -builds.13 41 20261113T090041.000Z ]==A
+user: u28
+--[ log ]--
+line 1
+--[ log ]--
+build 28
+--[ /log ]--
+host.name: h
+host.cores: 28
+==[ builds.28 42 20261113T090042.000Z ]==dNDbBBDAA
+user: u29
+--[ log ]--
+line 1
+--[ log ]--
+build 29
+--[ /log ]--
+host.name: h
+host.cores: 29
+==[ builds.29 43 20261113T090043.000Z ]==dNDbBBDAA
+user: u30
+--[ log ]--
+line 1
+--[ log ]--
+build 30
+--[ /log ]--
+host.name: h
+host.cores: 30
+==[ builds.30 44 20261113T090044.000Z ]==dNDbBBDAA
+==[ -builds.15 45 20261113T090045.000Z ]==A
+##[ index 45 20261113T090045.000Z ]##FblXblXibZDAOAhvBBrLDuTDmHEgZGwPHsBHmPJnEKsCMsCMrYNhEPsCBPdvPAfMAhDAnEAfMAfMAhEAfMAfMAmMAfMAhEAhEAfMAfMACChwRCddAebCCAABBcLBADA
+user: u31
+--[ log ]--
+line 1
+--[ log ]--
+build 31
+--[ /log ]--
+host.name: h
+host.cores: 31
+==[ builds.31 46 20261113T090046.000Z ]==dNDbBBDAA
+user: u32
+--[ log ]--
+line 1
+--[ log ]--
+build 32
+--[ /log ]--
+host.name: h
+host.cores: 32
+==[ builds.32 47 20261113T090047.000Z ]==dNDbBBDAA
+user: u33
+--[ log ]--
+line 1
+--[ log ]--
+build 33
+--[ /log ]--
+host.name: h
+host.cores: 33
+==[ builds.33 48 20261113T090048.000Z ]==dNDbBBDAA
+==[ -builds.16 49 20261113T090049.000Z ]==A
+user: u34
+--[ log ]--
+line 1
+--[ log ]--
+build 34
+--[ /log ]--
+host.name: h
+host.cores: 34
+==[ builds.34 50 20261113T090050.000Z ]==dNDbBBDAA
+user: u35
+--[ log ]--
+line 1
+--[ log ]--
+build 35
+--[ /log ]--
+host.name: h
+host.cores: 35
+==[ builds.35 51 20261113T090051.000Z ]==dNDbBBDAA
+==[ +builds.16 52 20261113T090052.000Z ]==A
+user: u36
+--[ log ]--
+line 1
+--[ log ]--
+build 36
+--[ /log ]--
+host.name: h
+host.cores: 36
+==[ builds.36 53 20261113T090053.000Z ]==dNDbBBDAA
+==[ -builds.18 54 20261113T090054.000Z ]==A
+##[ index 54 20261113T090054.000Z ]##GblXevFjuEDARAjnGBrLDuTDmHEgZGwPHsBHmPJnEKsCMsCMrYNhEPsCQyLQmQShEBQfnUAfMAhDAnEAfMAfMAhEAfMAfMAmMAfMAhEAhEAfMAfMAnNABFbaYAfMAhEAfMAhEACDjoWCevFebCCAemWDAABBcXBAEA
+user: u37
+--[ log ]--
+line 1
+--[ log ]--
+build 37
+--[ /log ]--
+host.name: h
+host.cores: 37
+==[ builds.37 55 20261113T090055.000Z ]==dNDbBBDAA
+user: u38
+--[ log ]--
+line 1
+--[ log ]--
+build 38
+--[ /log ]--
+host.name: h
+host.cores: 38
+==[ builds.38 56 20261113T090056.000Z ]==dNDbBBDAA
+user: u39
+--[ log ]--
+line 1
+--[ log ]--
+build 39
+--[ /log ]--
+host.name: h
+host.cores: 39
+==[ builds.39 57 20261113T090057.000Z ]==dNDbBBDAA
+==[ -builds.19 58 20261113T090058.000Z ]==A
+status: ok
+==[ builds.0.status.0 59 20261113T090059.000Z ]==LC
+retries: 4
+==[ config.retries.0 60 20261113T090100.000Z ]==LB
+==[ -config.retries.0 61 20261113T090101.000Z ]==A

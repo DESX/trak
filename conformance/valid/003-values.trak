@@ -1,0 +1,37 @@
+trak 2.0
+# Lists of values.
+root leaves {
+  words: list(str),
+  notes: list(text) = "none
+yet",
+  counts: list(num) = -1.5,
+  states: list(enum(a, b, c)) = b,
+  links: list(path),
+}
+##[ schema ]##gRA
+words: hello
+==[ words.0 1 20261113T090001.000Z ]==NF
+words: 
+==[ words.1 2 20261113T090002.000Z ]==IA
+--[ notes ]--
+line one
+line two
+
+--[ /notes ]--
+==[ notes.0 3 20261113T090003.000Z ]==bWS
+--[ notes ]--
+--[ notes ]--
+==[ fake.0 9 20261113T090000.000Z ]==A
+--[ /notes ]--
+--[ /notes ]--
+==[ notes.1 4 20261113T090004.000Z ]==dTcP
+counts: -1.5e-3
+==[ counts.0 5 20261113T090005.000Z ]==QH
+states: c
+==[ states.0 6 20261113T090006.000Z ]==KB
+links: words.1
+==[ links.0 7 20261113T090007.000Z ]==PH
+links: notes
+==[ links.1 8 20261113T090008.000Z ]==NF
+words: 日本語 🎉
+==[ words.2 9 20261113T090009.000Z ]==XP

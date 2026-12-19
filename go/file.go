@@ -7,109 +7,184 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
-// Magic is the file's first line.
-const Magic = "trak 1.2\n"
+// firstRecord is where the first record, a schema, starts.
+const firstRecord = int64(len(Magic))
 
-// File reads a trak file. It is safe for one goroutine at a time.
+// File reads a trak file, at any moment of its history. It is safe for use by
+// many goroutines at once.
 type File struct {
-	r         io.ReaderAt
-	closer    io.Closer
-	schema    *Schema
-	schemaEnd int64 // where the first append starts
-	rootEnd   int64 // where the root append (version 1) ends
-	size      int64 // the end of the last valid append
-	latest    *footer
-	cache     footerCache
-	buf       []byte
-	reads     uint64 // footers read from the file, for measuring
+	r      io.ReaderAt
+	fh     *os.File // if Open opened it
+	writer bool     // a Writer feeds it, so it never has to look for new appends
+
+	mu      sync.Mutex // guards the fields below, and every state's contents
+	st      *state
+	schemas []schemaAt
+	wake    chan struct{} // closed when the version changes
+	closed  bool
+
+	refreshing sync.Mutex
+
+	cacheMu  sync.Mutex
+	records  cache[*record]
+	indexes  cache[*index]
+	segments cache[[]Append]
 }
 
-// Open opens a trak file for reading.
+// schemaAt is a schema and the record that holds it.
+type schemaAt struct {
+	start, end int64
+	s          *Schema
+}
+
+// state is the newest index and everything after it. Views of any moment read
+// through it. It only ever grows; a new index line starts a new state, and views
+// made before keep the old one.
+type state struct {
+	tree    *index // nil before the first index line
+	size    int64  // the end of the last record
+	recent  []Append
+	tail    map[string]*tailList
+	removed map[string]*removals // per list, kept between lookups
+}
+
+// tailList is what happened to one list after the index.
+type tailList struct {
+	base  uint64 // its count in the index
+	ends  []int64
+	marks []mark
+}
+
+type removals struct {
+	n     int      // how many marks went into it
+	items []uint64 // sorted
+}
+
+func newState(tree *index, size int64) *state {
+	return &state{tree: tree, size: size, tail: map[string]*tailList{}, removed: map[string]*removals{}}
+}
+
+func (st *state) version() uint64 {
+	if n := len(st.recent); n > 0 {
+		return st.recent[n-1].Version
+	}
+	if st.tree != nil {
+		return st.tree.Version
+	}
+	return 0
+}
+
+func (st *state) ms() int64 {
+	if n := len(st.recent); n > 0 {
+		return st.recent[n-1].Time.UnixMilli()
+	}
+	if st.tree != nil {
+		return st.tree.Time.UnixMilli()
+	}
+	return 0
+}
+
+// Open opens a trak file for reading. Another process may be writing to it.
 func Open(name string) (*File, error) {
 	fh, err := os.Open(name)
 	if err != nil {
 		return nil, err
 	}
-	st, err := fh.Stat()
+	size, err := fh.Seek(0, io.SeekEnd)
 	if err != nil {
 		fh.Close()
 		return nil, err
 	}
-	f, err := NewFile(fh, st.Size())
+	f, err := NewFile(fh, size)
 	if err != nil {
 		fh.Close()
 		return nil, err
 	}
-	f.closer = fh
+	f.fh = fh
 	return f, nil
+}
+
+func newFile(r io.ReaderAt) *File {
+	return &File{r: r, wake: make(chan struct{}),
+		records: newCache[*record](1 << 14), indexes: newCache[*index](256), segments: newCache[[]Append](64)}
 }
 
 // NewFile reads a trak file of the given size from r.
 func NewFile(r io.ReaderAt, size int64) (*File, error) {
-	f := &File{r: r, cache: newFooterCache(1 << 14)}
-	if err := f.readHeader(size); err != nil {
+	f := newFile(r)
+	if err := f.checkMagic(size); err != nil {
 		return nil, err
 	}
-	if err := f.findLatest(size); err != nil {
+	if err := f.advance(size); err != nil {
 		return nil, err
+	}
+	if f.st == nil {
+		return nil, formatErr(firstRecord, "the file has no schema")
 	}
 	return f, nil
 }
 
-// ReadSchema reads only the schema header of a trak file of the given size.
-func ReadSchema(r io.ReaderAt, size int64) (*Schema, error) {
-	f := &File{r: r, cache: newFooterCache(1)}
-	if err := f.readHeader(size); err != nil {
-		return nil, err
+func (f *File) checkMagic(size int64) error {
+	head, err := f.read(0, min(size, 64))
+	if err != nil {
+		return err
 	}
-	return f.schema, nil
-}
-
-// Close closes the underlying file, if Open opened it.
-func (f *File) Close() error {
-	if f.closer != nil {
-		return f.closer.Close()
+	nl := bytes.IndexByte(head, '\n')
+	if nl < 0 || !bytes.HasPrefix(head, []byte("trak ")) {
+		return formatErr(0, "not a trak file")
+	}
+	ver := string(head[5:nl])
+	major, minor, ok := strings.Cut(ver, ".")
+	if _, err := strconv.ParseUint(minor, 10, 32); !ok || err != nil {
+		return formatErr(5, "bad version %q", ver)
+	}
+	if major != "2" || int64(nl+1) != firstRecord {
+		return &UnsupportedVersionError{Version: ver}
 	}
 	return nil
 }
 
-// Schema returns the file's schema.
-func (f *File) Schema() *Schema { return f.schema }
+// Close closes the file, if Open opened it.
+func (f *File) Close() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.closed {
+		return ErrClosed
+	}
+	f.closed = true
+	close(f.wake)
+	if f.fh != nil {
+		return f.fh.Close()
+	}
+	return nil
+}
 
-// Size returns the end of the last valid append. Bytes after it are a torn tail.
-func (f *File) Size() int64 { return f.size }
-
-// SchemaEnd returns where the first append starts.
-func (f *File) SchemaEnd() int64 { return f.schemaEnd }
+// Schema returns the file's newest schema.
+func (f *File) Schema() *Schema {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.schemas[len(f.schemas)-1].s
+}
 
 // Version returns the latest version: the number of appends.
 func (f *File) Version() uint64 {
-	if f.latest == nil {
-		return 0
-	}
-	return f.latest.version
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.st.version()
 }
 
-func (f *File) read(off int64, n int) ([]byte, error) {
-	if cap(f.buf) < n {
-		f.buf = make([]byte, n)
-	}
-	b := f.buf[:n]
-	m, err := f.r.ReadAt(b, off)
-	if m == n {
-		return b, nil
-	}
-	if err == nil || err == io.EOF {
-		err = io.ErrUnexpectedEOF
-	}
-	return nil, err
+// Size returns the end of the last record. Bytes after it are a torn append.
+func (f *File) Size() int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.st.size
 }
 
-// readNew reads into a new slice.
-func (f *File) readNew(off int64, n int64) ([]byte, error) {
+func (f *File) read(off, n int64) ([]byte, error) {
 	b := make([]byte, n)
 	m, err := f.r.ReadAt(b, off)
 	if int64(m) == n {
@@ -121,432 +196,640 @@ func (f *File) readNew(off int64, n int64) ([]byte, error) {
 	return nil, err
 }
 
-func (f *File) readHeader(size int64) error {
-	n := int64(64 << 10)
-	if n > size {
-		n = size
+// Records.
+
+// rawRecord reads and parses the line ending at end.
+func (f *File) rawRecord(end int64) (*record, error) {
+	if end <= firstRecord {
+		return nil, formatErr(end, "no record ends here")
 	}
-	head, err := f.readNew(0, n)
+	for n := int64(1 << 10); ; n *= 8 {
+		lo := max(end-n, firstRecord)
+		data, err := f.read(lo, end-lo)
+		if err != nil {
+			return nil, err
+		}
+		if data[len(data)-1] != '\n' {
+			return nil, formatErr(end, "no record ends here")
+		}
+		if i := bytes.LastIndexByte(data[:len(data)-1], '\n'); i >= 0 || lo == firstRecord {
+			return parseLine(data[i+1:], end, firstRecord)
+		}
+		if n > 256<<20 {
+			return nil, formatErr(end, "the line is too long")
+		}
+	}
+}
+
+// record returns the append ending at end, with its leaves laid out.
+func (f *File) record(end int64) (*record, error) {
+	if r, ok := lookup(f, &f.records, end); ok {
+		return r, nil
+	}
+	r, err := f.rawRecord(end)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	nl := bytes.IndexByte(head, '\n')
-	if nl < 0 || !bytes.HasPrefix(head, []byte("trak ")) {
-		return formatErr(0, "not a trak file")
+	if r.kind != recAppend {
+		return nil, formatErr(end, "no append ends here")
 	}
-	ver := string(head[5:nl])
-	major, minor, ok := strings.Cut(ver, ".")
-	mi, err := strconv.Atoi(minor)
-	if !ok || err != nil {
-		return formatErr(5, "bad version %q", ver)
+	if err := r.layout(f.schemaFor(r.Start)); err != nil {
+		return nil, err
 	}
-	if major != "1" || mi < 2 {
-		return &UnsupportedVersionError{Version: ver}
+	keep(f, &f.records, end, r)
+	return r, nil
+}
+
+func (f *File) index(end int64) (*index, error) {
+	if x, ok := lookup(f, &f.indexes, end); ok {
+		return x, nil
 	}
-	line := head[nl+1:]
-	end := bytes.IndexByte(line, '\n')
-	const tag = "##[ schema ]##"
-	if end < 0 || !bytes.HasPrefix(line, []byte(tag)) {
-		return formatErr(int64(nl+1), "expected the schema header")
-	}
-	vstart := int64(nl+1) + int64(len(tag))
-	vals, err := DecodeVLQs(line[len(tag):end], vstart)
+	r, err := f.rawRecord(end)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if len(vals) < 3 || vals[2] != uint64(len(vals)-3) {
-		return formatErr(vstart, "the schema header holds two lengths, then an extension count and its VLQs")
+	if r.kind != recIndex {
+		return nil, formatErr(end, "no index line ends here")
 	}
-	textStart := int64(nl+1) + int64(end) + 1
-	if vals[0] == 0 || vals[0] > uint64(size-textStart) {
-		return formatErr(vstart, "schema length %d runs past the end of the file", vals[0])
-	}
-	text, err := f.readNew(textStart, int64(vals[0]))
+	x, err := parseIndex(r, firstRecord)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if text[len(text)-1] != '\n' {
-		return formatErr(textStart+int64(len(text))-1, "the schema text must end with LF")
+	keep(f, &f.indexes, end, x)
+	return x, nil
+}
+
+// body reads an append's body and checks its framing.
+func (f *File) body(r *record) ([]byte, error) {
+	b, err := f.read(r.Start, r.Footer-r.Start)
+	if err != nil {
+		return nil, err
 	}
-	if f.schema, err = ParseSchema(string(text)); err != nil {
-		return err
+	return b, r.checkBody(b)
+}
+
+// Schemas.
+
+// loadSchemas reads the chain of schemas up to the one whose line ends at end.
+// Callers hold mu.
+func (f *File) loadSchemas(end int64) error {
+	var chain []*record
+	known := int64(0)
+	if n := len(f.schemas); n > 0 {
+		known = f.schemas[n-1].end
 	}
-	f.schemaEnd = textStart + int64(len(text))
-	if vals[1] == 0 || vals[1] > uint64(size-f.schemaEnd) {
-		return formatErr(vstart, "root append length %d runs past the end of the file", vals[1])
+	for end > known {
+		r, err := f.rawRecord(end)
+		if err != nil {
+			return err
+		}
+		if r.kind != recSchema || len(r.vals) != 1 || (r.vals[0] == 0) != (r.Start == firstRecord) || r.vals[0] > uint64(r.Start-firstRecord) {
+			return formatErr(end, "expected a schema line here")
+		}
+		chain = append(chain, r)
+		if r.vals[0] == 0 {
+			end = 0
+		} else {
+			end = r.Start - int64(r.vals[0]-1)
+		}
 	}
-	f.rootEnd = f.schemaEnd + int64(vals[1])
+	if end != known {
+		return formatErr(end, "the schemas don't follow each other")
+	}
+	for i := len(chain) - 1; i >= 0; i-- {
+		r := chain[i]
+		text, err := f.read(r.Start, r.Footer-r.Start)
+		if err != nil {
+			return err
+		}
+		if len(text) == 0 || text[len(text)-1] != '\n' {
+			return formatErr(r.Footer, "the schema text must end with LF")
+		}
+		s, err := ParseSchema(string(text))
+		if err != nil {
+			return err
+		}
+		if n := len(f.schemas); n > 0 {
+			if err := s.extend(f.schemas[n-1].s); err != nil {
+				return err
+			}
+		}
+		f.schemas = append(f.schemas[:len(f.schemas):len(f.schemas)], schemaAt{r.Start, r.End, s})
+	}
 	return nil
 }
 
-// findLatest finds the last valid footer (SPEC §8).
-func (f *File) findLatest(size int64) error {
-	f.size = f.schemaEnd
-	end := size
-	const chunk = 64 << 10
-	for end > f.schemaEnd {
-		lo := end - chunk
-		if lo < f.schemaEnd {
-			lo = f.schemaEnd
-		}
-		data, err := f.readNew(lo, end-lo)
+// schemaFor returns the schema in force at pos.
+func (f *File) schemaFor(pos int64) *Schema {
+	f.mu.Lock()
+	all := f.schemas
+	f.mu.Unlock()
+	return schemaIn(all, pos).s
+}
+
+func schemaIn(all []schemaAt, pos int64) schemaAt {
+	i := len(all) - 1
+	for i > 0 && all[i].end > pos {
+		i--
+	}
+	return all[i]
+}
+
+// current and schemaEnd are for callers that hold mu.
+func (f *File) current() *Type            { return f.schemas[len(f.schemas)-1].s.Root }
+func (f *File) schemaEnd(pos int64) int64 { return schemaIn(f.schemas, pos).end }
+
+// Finding the end (SPEC §7).
+
+// advance finds the last valid record at or before size and moves the state up to
+// it. It leaves the state alone if there is nothing new.
+func (f *File) advance(size int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	floor := firstRecord
+	if f.st != nil {
+		floor = f.st.size
+	}
+	chunk := int64(64 << 10)
+	var firstErr error
+	for end := size; end > floor; {
+		lo := max(end-chunk, floor)
+		data, err := f.read(lo, end-lo)
 		if err != nil {
 			return err
 		}
 		// Try each line that ends in this chunk, last first.
-		for e := len(data); e > 0; {
-			if data[e-1] != '\n' {
-				e = bytes.LastIndexByte(data[:e], '\n') + 1
-				continue
-			}
+		e := len(data)
+		if data[e-1] != '\n' {
+			e = bytes.LastIndexByte(data, '\n') + 1
+		}
+		for e > 0 {
 			s := bytes.LastIndexByte(data[:e-1], '\n') + 1
-			if s == 0 && lo > f.schemaEnd {
-				break // the line may start in the previous chunk
+			if s == 0 && lo > floor {
+				break // the line may start before this chunk
 			}
-			if bytes.HasPrefix(data[s:e], []byte("==[ ")) {
-				if ft, err := f.validFooter(lo + int64(e)); err == nil {
-					f.latest, f.size = ft, ft.end
+			if bytes.HasPrefix(data[s:e], []byte("==[ ")) || bytes.HasPrefix(data[s:e], []byte("##[ ")) {
+				if err = f.moveTo(lo + int64(e)); err == nil {
 					return nil
+				}
+				if firstErr == nil {
+					firstErr = err
 				}
 			}
 			e = s
 		}
-		next := lo + int64(bytes.IndexByte(data, '\n')) + 1
-		if lo == f.schemaEnd || next <= lo {
-			break
-		}
-		end = next
-	}
-	return nil
-}
-
-// validFooter parses the footer ending at end and walks its body.
-func (f *File) validFooter(end int64) (*footer, error) {
-	ft, err := f.footer(end)
-	if err != nil {
-		return nil, err
-	}
-	// Every append takes at least a 30-byte footer line.
-	if ft.version > uint64(ft.end-f.schemaEnd)/30+1 {
-		return nil, formatErr(ft.start, "version %d can't fit before byte %d", ft.version, ft.end)
-	}
-	if err := f.walkBody(ft, nil); err != nil {
-		return nil, err
-	}
-	if ft.version == 1 {
-		if ft.body != f.schemaEnd || ft.end != f.rootEnd {
-			return nil, formatErr(ft.body, "version 1 must follow the schema, with the length its header gives")
-		}
-		return ft, nil
-	}
-	if ft.body < f.rootEnd {
-		return nil, formatErr(ft.body, "version %d has no append before it", ft.version)
-	}
-	prev, err := f.footer(ft.body)
-	if err != nil {
-		return nil, err
-	}
-	if prev.version != ft.version-1 {
-		return nil, formatErr(ft.start, "version %d follows version %d", ft.version, prev.version)
-	}
-	return ft, nil
-}
-
-// walkBody checks the body's framing against the leaf lengths and returns the
-// body if keep is set.
-func (f *File) walkBody(ft *footer, keep *[]byte) error {
-	body, err := f.readNew(ft.body, ft.start-ft.body)
-	if err != nil {
-		return err
-	}
-	var pos int64
-	bad := func(what string) error { return formatErr(ft.body+pos, "body: %s", what) }
-	for _, p := range ft.leaves {
-		if !p.present {
+		if e == len(data) && lo > floor {
+			chunk *= 4 // one line fills the chunk
 			continue
 		}
-		if p.field.Block {
-			open := "--[ " + p.rel + " ]--\n"
-			if !bytes.HasPrefix(body[pos:], []byte(open)) {
-				return bad("expected " + strings.TrimSpace(open))
-			}
-			pos = p.off + p.n
-			close := "\n--[ /" + p.rel + " ]--\n"
-			if !bytes.HasPrefix(body[pos:], []byte(close)) {
-				return bad("expected the end of block " + p.rel)
-			}
-			pos += int64(len(close))
-		} else {
-			if !bytes.HasPrefix(body[pos:], []byte(p.rel+": ")) {
-				return bad("expected " + p.rel + ":")
-			}
-			pos = p.off + p.n
-			if body[pos] != '\n' {
-				return bad("expected LF after " + p.rel)
-			}
-			pos++
-		}
+		end = lo + int64(e)
 	}
-	if keep != nil {
-		*keep = body
+	if f.st == nil && firstErr != nil {
+		return firstErr
 	}
 	return nil
 }
 
-// footer reads and parses the footer of the append ending at end.
-func (f *File) footer(end int64) (*footer, error) {
-	if ft := f.cache.get(end); ft != nil {
-		return ft, nil
+// moveTo makes the record ending at end the last one, if it follows properly from
+// the state, or from an index line or the first schema. Callers hold mu.
+func (f *File) moveTo(end int64) (err error) {
+	floor := firstRecord
+	if f.st != nil {
+		floor = f.st.size
 	}
-	if end <= f.schemaEnd {
-		return nil, formatErr(end, "no append ends here")
-	}
-	n := int64(4096)
-	for {
-		lo := end - n
-		if lo < f.schemaEnd {
-			lo = f.schemaEnd
-		}
-		data, err := f.read(lo, int(end-lo))
+	schemas := f.schemas
+	defer func() {
 		if err != nil {
-			return nil, err
+			f.schemas = schemas
 		}
-		f.reads++
-		if data[len(data)-1] != '\n' {
-			return nil, formatErr(end, "no append ends here")
+	}()
+	var recs []*record
+	var tree *index
+	for e := end; e > floor && tree == nil; {
+		r, err := f.rawRecord(e)
+		if err != nil {
+			return err
 		}
-		if s := bytes.LastIndexByte(data[:len(data)-1], '\n'); s >= 0 || lo == f.schemaEnd {
-			ft, err := parseFooterLine(data[s+1:], end, f.schema, f.schemaEnd)
-			if err != nil {
-				return nil, err
+		if r.kind == recIndex {
+			if tree, err = parseIndex(r, firstRecord); err != nil {
+				return err
 			}
-			f.cache.put(end, ft)
-			return ft, nil
+			break
 		}
-		if n >= 64<<20 {
-			return nil, formatErr(end, "footer line too long")
+		if r.Start < floor {
+			return formatErr(r.Footer, "the record starts inside the one before it")
 		}
-		n *= 4
+		recs = append(recs, r)
+		e = r.Start
 	}
-}
-
-// resolve returns the node a ref names.
-func (f *File) resolve(r ref) (*node, *footer, error) {
-	ft, err := f.footer(r.end)
+	st := f.st
+	if tree != nil {
+		if err := f.checkBefore(tree); err != nil {
+			return err
+		}
+		if err := f.loadSchemas(tree.schema); err != nil {
+			return err
+		}
+		keep(f, &f.indexes, tree.End, tree)
+		st = newState(tree, tree.End)
+	} else if st == nil {
+		if recs[len(recs)-1].kind != recSchema {
+			return formatErr(firstRecord, "the file must start with its schema")
+		}
+		st = newState(nil, firstRecord)
+	}
+	for i := len(recs) - 1; i >= 0 && err == nil; i-- {
+		if err = f.apply(st, recs[i]); err == nil && i == 0 && recs[i].kind == recAppend {
+			_, err = f.body(recs[i])
+		}
+	}
 	if err != nil {
-		return nil, nil, err
+		if st == f.st { // rebuild what the failed records touched
+			f.st, f.schemas = nil, schemas
+			f.moveTo(floor)
+		}
+		return err
 	}
-	if int(r.i) > len(ft.nodes) {
-		return nil, nil, formatErr(ft.start, "no node %d in a footer of %d nodes", r.i, len(ft.nodes))
-	}
-	return ft.node(r.i), ft, nil
+	f.st = st
+	return nil
 }
 
-// entryAt returns entry j of n, following a delta to its base.
-func (f *File) entryAt(n *node, j int) (entry, error) {
-	if e, ok := n.written(j); ok || n.full {
-		return e, nil
+// checkBefore checks that an index line follows the append it names.
+func (f *File) checkBefore(x *index) error {
+	for e := x.Start; ; {
+		r, err := f.rawRecord(e)
+		if err != nil {
+			return err
+		}
+		if r.kind == recSchema {
+			e = r.Start
+			continue
+		}
+		if r.kind != recAppend || r.Version != x.Version || !r.Time.Equal(x.Time) {
+			return formatErr(x.Start, "the index line doesn't follow version %d", x.Version)
+		}
+		return nil
 	}
-	b, _, err := f.resolve(n.base)
+}
+
+// apply adds one record to the state. Callers hold mu.
+func (f *File) apply(st *state, r *record) error {
+	if r.Start != st.size {
+		return formatErr(r.Start, "a gap before this record")
+	}
+	if r.kind == recSchema {
+		if err := f.loadSchemas(r.End); err != nil {
+			return err
+		}
+		st.size = r.End
+		return nil
+	}
+	if r.Version != st.version()+1 {
+		return formatErr(r.Footer, "version %d follows version %d", r.Version, st.version())
+	}
+	if r.Time.UnixMilli() < st.ms() && st.version() > 0 {
+		return formatErr(r.Footer, "its time is before the last append's")
+	}
+	if r.item == nil {
+		if err := r.layout(schemaIn(f.schemas, r.Start).s); err != nil {
+			return err
+		}
+	}
+	tl, err := f.tailOf(st, r.list)
 	if err != nil {
-		return entry{}, err
+		return formatErr(r.Footer, "%v", err)
 	}
-	if !b.full || b.kind != n.kind || b.typ != n.typ {
-		return entry{}, formatErr(n.base.end, "a delta's base must be a full node of the same kind")
-	}
-	e, _ := b.written(j)
-	return e, nil
-}
-
-// entriesOf returns every entry of n, at least min of them, resolving deltas.
-func (f *File) entriesOf(n *node, min int) ([]entry, error) {
-	var out []entry
-	if n.full {
-		out = append(out, n.entries...)
+	count := tl.base + uint64(len(tl.ends))
+	if r.Op == Added {
+		if r.m != count {
+			return formatErr(r.Footer, "the next item of %s is %d, not %d", r.list, count, r.m)
+		}
+		tl.ends = append(tl.ends, r.End)
 	} else {
-		b, _, err := f.resolve(n.base)
+		if r.m >= count {
+			return formatErr(r.Footer, "%s has no item %d", r.list, r.m)
+		}
+		gone, err := f.isRemoved(st, r.list, tl, r.m)
+		if err != nil {
+			return err
+		}
+		if gone == (r.Op == Removed) {
+			return formatErr(r.Footer, "%s was already %s", r.Path, r.Op)
+		}
+		tl.marks = append(tl.marks, mark{r.m, r.End})
+	}
+	st.tail[r.list] = tl
+	st.recent = append(st.recent, r.Append)
+	st.size = r.End
+	keep(f, &f.records, r.End, r)
+	return nil
+}
+
+// tailOf returns the list's tail, or a new one if the list exists.
+func (f *File) tailOf(st *state, list string) (*tailList, error) {
+	if tl := st.tail[list]; tl != nil {
+		return tl, nil
+	}
+	e, err := f.findList(st, list)
+	if err != nil {
+		return nil, err
+	}
+	return &tailList{base: e.count}, nil
+}
+
+// findList returns a list's entry in the index, checking that every item on the
+// way to it exists.
+func (f *File) findList(st *state, list string) (slotEnt, error) {
+	typ, node := f.current(), nref{}
+	if st.tree != nil {
+		node = st.tree.root()
+	}
+	segs := segments(list)
+	path, rel := "", ""
+	for i := 0; i < len(segs); i++ {
+		rel += segs[i]
+		path += segs[i]
+		slot := typ.slot(rel)
+		if slot < 0 {
+			rel += "."
+			path += "."
+			continue
+		}
+		e, err := f.slotAt(node, slot)
+		if err != nil || i == len(segs)-1 {
+			return e, err
+		}
+		i++
+		_, m, ok := splitItem("x." + segs[i])
+		if !ok {
+			return e, notFound("%s needs an item number, not %q", path, segs[i])
+		}
+		node = nref{}
+		if m < e.count {
+			it, err := f.indexItem(e, m)
+			if err != nil {
+				return e, err
+			}
+			node = it.node
+		} else if tl := st.tail[path]; tl == nil || m >= tl.base+uint64(len(tl.ends)) {
+			return e, notFound("%s has no item %d", path, m)
+		}
+		if typ = typ.lists[slot].Field.Type; typ == nil {
+			return e, notFound("%s holds values, not objects", path)
+		}
+		path += "." + segs[i] + "."
+		rel = ""
+	}
+	return slotEnt{}, notFound("%s is not a list", list)
+}
+
+// isRemoved reports whether item m of a list is removed now. Callers hold mu.
+func (f *File) isRemoved(st *state, list string, tl *tailList, m uint64) (bool, error) {
+	e, err := f.findList(st, list)
+	if err != nil {
+		return false, err
+	}
+	items, err := f.removedItems(st, list, e.marks, tl.marks, st.size)
+	return contains(items, m), err
+}
+
+// removedItems returns the numbers of the items removed as of pos, sorted.
+// Callers hold mu.
+func (f *File) removedItems(st *state, list string, indexed nref, tail []mark, pos int64) ([]uint64, error) {
+	if indexed.none() && len(tail) == 0 {
+		return nil, nil
+	}
+	all, err := f.allMarks(indexed)
+	if err != nil {
+		return nil, err
+	}
+	all = append(all, tail...)
+	for len(all) > 0 && all[len(all)-1].end > pos {
+		all = all[:len(all)-1]
+	}
+	if c := st.removed[list]; c != nil && c.n == len(all) {
+		return c.items, nil
+	}
+	odd := map[uint64]bool{}
+	for _, k := range all {
+		if odd[k.m] {
+			delete(odd, k.m)
+		} else {
+			odd[k.m] = true
+		}
+	}
+	items := sortedKeys(odd)
+	st.removed[list] = &removals{len(all), items}
+	return items, nil
+}
+
+// Moments.
+
+// segment returns the appends between the index line before x and x.
+func (f *File) segment(x *index) ([]Append, error) {
+	if s, ok := lookup(f, &f.segments, x.End); ok {
+		return s, nil
+	}
+	floor := max(x.prev, firstRecord)
+	var out []Append
+	for e := x.Start; e > floor; {
+		r, err := f.rawRecord(e)
 		if err != nil {
 			return nil, err
 		}
-		if !b.full || b.kind != n.kind || b.typ != n.typ {
-			return nil, formatErr(n.base.end, "a delta's base must be a full node of the same kind")
+		if r.kind == recIndex {
+			return nil, formatErr(x.Start, "the index line skips one before it")
 		}
-		out = append(out, b.entries...)
-		for bm, k := n.bitmap, 0; bm != 0; bm &= bm - 1 {
-			j := bitsTrailing(bm)
-			for len(out) <= j {
-				out = append(out, entry{})
-			}
-			out[j] = n.entries[k]
-			k++
+		if r.kind == recAppend {
+			out = append(out, r.Append)
 		}
+		e = r.Start
 	}
-	for len(out) < min {
-		out = append(out, entry{})
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
 	}
+	if len(out) == 0 || out[len(out)-1].Version != x.Version {
+		return nil, formatErr(x.Start, "the index line doesn't follow version %d", x.Version)
+	}
+	keep(f, &f.segments, x.End, out)
 	return out, nil
 }
 
-// footerAt returns the footer of version v.
-func (f *File) footerAt(v uint64) (*footer, error) {
-	if v == 0 || f.latest == nil || v > f.latest.version {
-		return nil, fmt.Errorf("%w: version %d of %d", ErrNotFound, v, f.Version())
-	}
-	if v == 1 {
-		return f.footer(f.rootEnd)
-	}
-	cur := f.latest
-	for cur.version > v {
-		jv := Jump(cur.version)
-		var err error
-		if jv >= v && cur.vjump != 0 {
-			cur, err = f.footer(cur.vjump)
-		} else {
-			cur, err = f.footer(cur.body)
-		}
+// firstIndex returns the earliest index line that ok holds for. It must hold for
+// x, and for every line after one it holds for.
+func (f *File) firstIndex(x *index, ok func(*index) bool) (*index, error) {
+	for x.prev != 0 {
+		p, err := f.index(x.prev)
 		if err != nil {
 			return nil, err
 		}
-	}
-	return cur, nil
-}
-
-// footerAtTime returns the footer of the first version with a timestamp at
-// or after t, or nil if there is none.
-func (f *File) footerAtTime(t time.Time) (*footer, error) {
-	ms := t.UnixMilli()
-	if f.latest == nil || f.latest.ms < ms {
-		return nil, nil
-	}
-	// Find the last version whose timestamp is before t; the answer follows it.
-	cur := f.latest
-	for cur.version > 1 {
-		var next *footer
-		var err error
-		if cur.vjump != 0 {
-			if next, err = f.footer(cur.vjump); err != nil {
+		if !ok(p) {
+			return x, nil
+		}
+		x = p
+		for x.jump != 0 {
+			if p, err = f.index(x.jump); err != nil {
 				return nil, err
 			}
-			if next.ms >= ms {
-				cur = next
-				continue
+			if !ok(p) {
+				break
+			}
+			x = p
+		}
+	}
+	return x, nil
+}
+
+// now returns the state with a copy of its recent appends' header.
+func (f *File) now() (*state, []Append) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.st, f.st.recent
+}
+
+// around returns a run of appends in file order that holds version v.
+func (f *File) around(v uint64) ([]Append, error) {
+	st, recent := f.now()
+	if n := len(recent); n > 0 && v >= recent[0].Version && v <= recent[n-1].Version {
+		return recent, nil
+	}
+	if v == 0 || st.tree == nil || v > st.tree.Version {
+		return nil, notFound("version %d", v)
+	}
+	x, err := f.firstIndex(st.tree, func(x *index) bool { return x.Version >= v })
+	if err != nil {
+		return nil, err
+	}
+	seg, err := f.segment(x)
+	if err == nil && v < seg[0].Version {
+		err = formatErr(x.Start, "version %d is missing", v)
+	}
+	return seg, err
+}
+
+// Record describes the append that made a version.
+func (f *File) Record(version uint64) (Append, error) {
+	run, err := f.around(version)
+	if err != nil {
+		return Append{}, err
+	}
+	return run[version-run[0].Version], nil
+}
+
+// versionAsOf returns the last version written at or before t.
+func (f *File) versionAsOf(t time.Time) (uint64, error) {
+	st, run := f.now()
+	ms := t.UnixMilli()
+	after := func(a Append) bool { return a.Time.UnixMilli() > ms }
+	if len(run) == 0 || after(run[0]) {
+		if st.tree == nil {
+			return 0, nil
+		}
+		if st.tree.Time.UnixMilli() <= ms {
+			return st.tree.Version, nil
+		}
+		x, err := f.firstIndex(st.tree, func(x *index) bool { return x.Time.UnixMilli() > ms })
+		if err != nil {
+			return 0, err
+		}
+		if run, err = f.segment(x); err != nil {
+			return 0, err
+		}
+	}
+	lo, hi := 0, len(run)
+	for lo < hi {
+		if mid := (lo + hi) / 2; after(run[mid]) {
+			hi = mid
+		} else {
+			lo = mid + 1
+		}
+	}
+	return run[0].Version + uint64(lo) - 1, nil
+}
+
+// cache keeps recently used values, in two generations.
+type cache[V any] struct {
+	max      int
+	cur, old map[int64]V
+}
+
+func newCache[V any](max int) cache[V] { return cache[V]{max: max, cur: map[int64]V{}} }
+
+func lookup[V any](f *File, c *cache[V], key int64) (V, bool) {
+	f.cacheMu.Lock()
+	defer f.cacheMu.Unlock()
+	v, ok := c.cur[key]
+	if !ok {
+		if v, ok = c.old[key]; ok {
+			c.put(key, v)
+		}
+	}
+	return v, ok
+}
+
+func keep[V any](f *File, c *cache[V], key int64, v V) {
+	f.cacheMu.Lock()
+	defer f.cacheMu.Unlock()
+	c.put(key, v)
+}
+
+func (c *cache[V]) put(key int64, v V) {
+	if len(c.cur) >= c.max {
+		c.old, c.cur = c.cur, make(map[int64]V, c.max/4)
+	}
+	c.cur[key] = v
+}
+
+func notFound(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", ErrNotFound, fmt.Sprintf(format, args...))
+}
+
+func contains(sorted []uint64, m uint64) bool {
+	i := rank(sorted, m)
+	return i < len(sorted) && sorted[i] == m
+}
+
+// rank returns how many of sorted are below m.
+func rank(sorted []uint64, m uint64) int {
+	lo, hi := 0, len(sorted)
+	for lo < hi {
+		if mid := (lo + hi) / 2; sorted[mid] < m {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return lo
+}
+
+func appendUint(b []byte, v uint64) []byte { return strconv.AppendUint(b, v, 10) }
+
+// damage tells a damaged file from one with a torn append at the end. It looks in
+// the bytes after the last valid record for a whole record that follows it, and
+// returns what is wrong with that one.
+func (f *File) damage(size int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	from := f.st.size
+	tail, err := f.read(from, size-from)
+	if err != nil {
+		return err
+	}
+	for at := 0; at < len(tail); {
+		n := bytes.IndexByte(tail[at:], '\n') + 1
+		if n == 0 {
+			break
+		}
+		line := tail[at : at+n]
+		at += n
+		if !bytes.HasPrefix(line, []byte("==[ ")) && !bytes.HasPrefix(line, []byte("##[ ")) {
+			continue
+		}
+		if r, err := parseLine(line, from+int64(at), firstRecord); err == nil && r.Start == from {
+			if err := f.moveTo(r.End); err != nil {
+				return err
 			}
 		}
-		if next, err = f.footer(cur.body); err != nil {
-			return nil, err
-		}
-		if next.ms < ms {
-			return cur, nil
-		}
-		cur = next
-	}
-	return cur, nil
-}
-
-// Reads returns how many footers have been read from the file, and ForgetCache
-// empties the footer cache: together they count the reads a lookup costs.
-func (f *File) Reads() uint64 { return f.reads }
-
-// ForgetCache empties the footer cache.
-func (f *File) ForgetCache() { f.cache = newFooterCache(f.cache.max) }
-
-// Append describes one append.
-type Append struct {
-	Version uint64
-	Path    string // the item it wrote
-	Time    time.Time
-	Start   int64 // where its body starts
-	Footer  int64 // where its footer line starts
-	End     int64 // after its footer line
-}
-
-func (ft *footer) info() Append {
-	return Append{Version: ft.version, Path: ft.path, Time: time.UnixMilli(ft.ms).UTC(), Start: ft.body, Footer: ft.start, End: ft.end}
-}
-
-// AppendAt describes the append of version v.
-func (f *File) AppendAt(v uint64) (Append, error) {
-	ft, err := f.footerAt(v)
-	if err != nil {
-		return Append{}, err
-	}
-	return ft.info(), nil
-}
-
-// AppendEndingAt describes the append whose footer ends at end.
-func (f *File) AppendEndingAt(end int64) (Append, error) {
-	ft, err := f.footer(end)
-	if err != nil {
-		return Append{}, err
-	}
-	return ft.info(), nil
-}
-
-// VersionAt returns the first version written at or after t, or 0 if none.
-func (f *File) VersionAt(t time.Time) (uint64, error) {
-	ft, err := f.footerAtTime(t)
-	if err != nil || ft == nil {
-		return 0, err
-	}
-	return ft.version, nil
-}
-
-// Root returns the root object at version v (1 ≤ v ≤ Version()).
-func (f *File) Root(v uint64) (*Object, error) {
-	ft, err := f.footerAt(v)
-	if err != nil {
-		return nil, err
-	}
-	return f.rootOf(ft), nil
-}
-
-func (f *File) rootOf(ft *footer) *Object {
-	return &Object{f: f, typ: f.schema.Root, node: ref{end: ft.end, i: 1}, leaves: f.rootEnd, version: ft.version}
-}
-
-// Get resolves a path at version v. Negative item numbers count back from the
-// latest item. The result is an *Object, a *List or a Leaf.
-func (f *File) Get(path string, v uint64) (any, error) {
-	root, err := f.Root(v)
-	if err != nil {
-		return nil, err
-	}
-	return root.Get(path)
-}
-
-func bitsTrailing(x uint64) int {
-	n := 0
-	for x&1 == 0 {
-		x >>= 1
-		n++
-	}
-	return n
-}
-
-// footerCache keeps recently parsed footers, in two generations.
-type footerCache struct {
-	max      int
-	cur, old map[int64]*footer
-}
-
-func newFooterCache(max int) footerCache {
-	return footerCache{max: max, cur: map[int64]*footer{}, old: map[int64]*footer{}}
-}
-
-func (c *footerCache) get(end int64) *footer {
-	if ft := c.cur[end]; ft != nil {
-		return ft
-	}
-	if ft := c.old[end]; ft != nil {
-		c.put(end, ft)
-		return ft
 	}
 	return nil
-}
-
-func (c *footerCache) put(end int64, ft *footer) {
-	if len(c.cur) >= c.max {
-		c.old, c.cur = c.cur, make(map[int64]*footer, c.max)
-	}
-	c.cur[end] = ft
 }

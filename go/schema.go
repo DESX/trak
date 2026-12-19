@@ -9,28 +9,30 @@ import (
 type Kind uint8
 
 const (
-	KindStr    Kind = iota // str, or |str when Field.Block is set
+	KindStr    Kind = iota // str: one line of text
+	KindText               // text: written as a block
 	KindNum                // num
 	KindEnum               // enum(a, b, …)
 	KindPath               // path
 	KindObject             // a nested object, named or inline
-	KindEvent              // event T
+	KindList               // list(T)
 )
 
 func (k Kind) String() string {
-	return [...]string{"str", "num", "enum", "path", "object", "event"}[k]
+	return [...]string{"str", "text", "num", "enum", "path", "object", "list"}[k]
 }
 
 // Field is one member of an object type.
 type Field struct {
-	Name     string
-	Desc     string
-	Kind     Kind
-	Block    bool     // |str
-	Optional bool     // T?
-	Words    []string // enum words
-	Type     *Type    // Object: its type; Event of objects: the item type
-	Item     *Field   // Event: the item, named like the list
+	Name       string
+	Desc       string
+	Kind       Kind
+	Optional   bool     // opt(T)
+	Words      []string // enum words
+	Type       *Type    // an object: its type; a list of objects: the item type
+	Item       *Field   // a list: the item, named like the list
+	HasDefault bool     // a leaf, or a list of leaves, with a default
+	Default    string
 }
 
 // IsLeaf reports whether the field holds a single value.
@@ -42,8 +44,13 @@ type Type struct {
 	Desc   string
 	Fields []*Field
 
-	slots  []*Field // event fields and nested objects that contain event lists
-	events bool     // the type contains an event list, directly or in a nested object
+	lists []ListRef // in slot order: a list's place here is its slot in the index
+}
+
+// ListRef is a list an object holds, directly or in a nested object.
+type ListRef struct {
+	Rel   string // its path from the object, such as "watchdog.w1"
+	Field *Field
 }
 
 // Field returns the named field, or nil.
@@ -56,21 +63,17 @@ func (t *Type) Field(name string) *Field {
 	return nil
 }
 
-// Slots returns the fields that have a slot in this type's object node: event
-// fields and nested objects that contain event lists, in schema order.
-func (t *Type) Slots() []*Field { return t.slots }
+// Lists returns every list an object of this type holds, nested objects' included.
+func (t *Type) Lists() []ListRef { return t.lists }
 
-func (t *Type) slot(name string) int {
-	for i, f := range t.slots {
-		if f.Name == name {
+func (t *Type) slot(rel string) int {
+	for i := range t.lists {
+		if t.lists[i].Rel == rel {
 			return i
 		}
 	}
 	return -1
 }
-
-// HasEvents reports whether objects of this type have an object node.
-func (t *Type) HasEvents() bool { return t.events }
 
 // Schema is a parsed schema (SPEC §2).
 type Schema struct {
@@ -93,7 +96,7 @@ func ParseSchema(text string) (*Schema, error) {
 }
 
 type token struct {
-	kind      byte // 'n' name, 'p' punctuation, 'c' comment, 'e' end
+	kind      byte // 'n' name, 'd' number, 's' string, 'p' punctuation, 'c' comment, 'e' end
 	text      string
 	line, col int
 	lineStart bool // the first token on its line
@@ -143,7 +146,21 @@ func (p *schemaParser) lex() error {
 			start.kind, start.text = 'n', p.src[p.pos:j]
 			p.col += j - p.pos
 			p.pos = j
-		case strings.IndexByte("{}(),:?|", c) >= 0:
+		case c == '-' || c >= '0' && c <= '9':
+			j := p.pos + 1
+			for j < len(p.src) && (isNameChar(p.src[j]) || strings.IndexByte(".+-", p.src[j]) >= 0) {
+				j++
+			}
+			start.kind, start.text = 'd', p.src[p.pos:j]
+			p.col += j - p.pos
+			p.pos = j
+		case c == '"':
+			text, err := p.str()
+			if err != nil {
+				return err
+			}
+			start.kind, start.text = 's', text
+		case strings.IndexByte("{}(),:=", c) >= 0:
 			start.kind, start.text = 'p', string(c)
 			p.pos++
 			p.col++
@@ -155,6 +172,50 @@ func (p *schemaParser) lex() error {
 	}
 	p.toks = append(p.toks, token{kind: 'e', text: "end of schema", line: p.line, col: p.col, lineStart: true})
 	return nil
+}
+
+// str reads a quoted string, which may span lines.
+func (p *schemaParser) str() (string, error) {
+	at := &SchemaError{Msg: "a string has no closing quote", Line: p.line, Column: p.col}
+	var b strings.Builder
+	for i := p.pos + 1; i < len(p.src); i++ {
+		c := p.src[i]
+		p.col++
+		switch c {
+		case '"':
+			p.pos = i + 1
+			p.col++
+			return b.String(), nil
+		case '\n':
+			p.line++
+			p.col = 0
+			b.WriteByte(c)
+		case '\\':
+			i++
+			p.col++
+			if i == len(p.src) {
+				return "", at
+			}
+			switch p.src[i] {
+			case '"', '\\':
+				b.WriteByte(p.src[i])
+			case 'n':
+				b.WriteByte('\n')
+			case 't':
+				b.WriteByte('\t')
+			default:
+				return "", &SchemaError{Msg: fmt.Sprintf("unknown escape \\%c", p.src[i]), Line: p.line, Column: p.col}
+			}
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return "", at
+}
+
+// Quote writes s as a schema string.
+func Quote(s string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
 }
 
 func isNameStart(c byte) bool { return c == '_' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' }
@@ -225,7 +286,7 @@ func (p *schemaParser) trailing() string {
 
 func (p *schemaParser) expect(text string) (token, error) {
 	t := p.next()
-	if t.text != text || t.kind == 'c' || t.kind == 'e' && text != "end of schema" {
+	if t.text != text || t.kind != 'p' {
 		return t, p.errAt(t, "expected %q, found %q", text, t.text)
 	}
 	return t, nil
@@ -314,12 +375,15 @@ func (p *schemaParser) parse() (*Schema, error) {
 			return nil, err
 		}
 	}
+	if leaf := plainLeaf(s.Root, ""); leaf != "" {
+		return nil, &SchemaError{Msg: fmt.Sprintf("the root holds only lists, and %s is a plain value: write %s: list(…)", leaf, leaf)}
+	}
 	return s, nil
 }
 
 func isBuiltin(name string) bool {
 	switch name {
-	case "str", "num", "enum", "path", "event", "object", "root":
+	case "str", "text", "num", "enum", "path", "list", "opt", "object", "root":
 		return true
 	}
 	return false
@@ -345,8 +409,14 @@ func (p *schemaParser) fields(typ *Type, refs *[]pending) error {
 		}
 		f := &Field{Name: nt.text, Desc: desc}
 		typ.Fields = append(typ.Fields, f)
-		if err := p.typeExpr(f, refs, false); err != nil {
+		if err := p.typeExpr(f, refs, ""); err != nil {
 			return err
+		}
+		if t := p.peek(); t.kind == 'p' && t.text == "=" {
+			p.next()
+			if err := p.defaultValue(f); err != nil {
+				return err
+			}
 		}
 		if t := p.peek(); t.kind == 'p' && t.text == "," {
 			p.next()
@@ -360,14 +430,10 @@ func (p *schemaParser) fields(typ *Type, refs *[]pending) error {
 }
 
 // typeExpr parses a field's type into f.
-func (p *schemaParser) typeExpr(f *Field, refs *[]pending, inEvent bool) error {
+// The wrapper it sits in, if any, is "list" or "opt".
+func (p *schemaParser) typeExpr(f *Field, refs *[]pending, in string) error {
 	t := p.next()
 	switch {
-	case t.kind == 'p' && t.text == "|":
-		if n, err := p.name("str"); err != nil || n.text != "str" {
-			return p.errAt(n, "expected str after |")
-		}
-		f.Kind, f.Block = KindStr, true
 	case t.kind == 'p' && t.text == "{":
 		inline := &Type{}
 		if c := p.trailing(); c != "" && f.Desc == "" {
@@ -377,21 +443,30 @@ func (p *schemaParser) typeExpr(f *Field, refs *[]pending, inEvent bool) error {
 			return err
 		}
 		f.Kind, f.Type = KindObject, inline
-	case t.kind == 'n' && t.text == "event":
-		if inEvent {
-			return p.errAt(t, "an event list can't hold event lists directly")
+	case t.kind == 'n' && (t.text == "list" || t.text == "opt"):
+		if in != "" {
+			return p.errAt(t, "%s can't hold %s directly", in, t.text)
 		}
-		item := &Field{Name: f.Name}
-		if err := p.typeExpr(item, refs, true); err != nil {
+		if _, err := p.expect("("); err != nil {
 			return err
 		}
-		if item.Optional {
-			return p.errAt(t, "event list items can't be optional")
+		inner := f
+		if t.text == "list" {
+			inner = &Field{Name: f.Name}
+			f.Kind, f.Item = KindList, inner
+		} else {
+			f.Optional = true
 		}
-		f.Kind, f.Item = KindEvent, item
-		return nil
+		if err := p.typeExpr(inner, refs, t.text); err != nil {
+			return err
+		}
+		if _, err := p.expect(")"); err != nil {
+			return err
+		}
 	case t.kind == 'n' && t.text == "str":
 		f.Kind = KindStr
+	case t.kind == 'n' && t.text == "text":
+		f.Kind = KindText
 	case t.kind == 'n' && t.text == "num":
 		f.Kind = KindNum
 	case t.kind == 'n' && t.text == "path":
@@ -412,13 +487,13 @@ func (p *schemaParser) typeExpr(f *Field, refs *[]pending, inEvent bool) error {
 			}
 			f.Words = append(f.Words, w.text)
 			sep := p.next()
-			if sep.text == ")" {
+			if sep.kind == 'p' && sep.text == ")" {
 				break
 			}
-			if sep.text != "," {
+			if sep.kind != 'p' || sep.text != "," {
 				return p.errAt(sep, "expected , or ), found %q", sep.text)
 			}
-			if p.peek().text == ")" {
+			if p.peek().kind == 'p' && p.peek().text == ")" {
 				p.next()
 				break
 			}
@@ -430,12 +505,69 @@ func (p *schemaParser) typeExpr(f *Field, refs *[]pending, inEvent bool) error {
 	default:
 		return p.errAt(t, "expected a type, found %q", t.text)
 	}
-	if q := p.peek(); q.kind == 'p' && q.text == "?" {
-		p.next()
-		f.Optional = true
-	}
 	return nil
 }
+
+// defaultValue parses the default after =.
+func (p *schemaParser) defaultValue(f *Field) error {
+	t := p.next()
+	leaf := f
+	if f.Kind == KindList {
+		leaf = f.Item
+	}
+	ok := false
+	switch leaf.Kind {
+	case KindStr, KindText:
+		ok = t.kind == 's'
+	case KindNum:
+		ok = t.kind == 'd' && ValidNum([]byte(t.text))
+	case KindEnum:
+		ok = t.kind == 'n' && hasWord(leaf.Words, t.text)
+	default:
+		return p.errAt(t, "%s can't have a default", leaf.Kind)
+	}
+	if f.Optional {
+		return p.errAt(t, "%s can't be both opt and have a default", f.Name)
+	}
+	if !ok {
+		return p.errAt(t, "%q is not a default for %s", t.text, typeExprOf(leaf))
+	}
+	f.HasDefault, f.Default = true, t.text
+	return nil
+}
+
+func hasWord(words []string, w string) bool {
+	for _, x := range words {
+		if x == w {
+			return true
+		}
+	}
+	return false
+}
+
+// typeExprOf writes a field's type as the schema does.
+func typeExprOf(f *Field) string {
+	var s string
+	switch {
+	case f.Kind == KindList:
+		return "list(" + typeExprOf(f.Item) + ")"
+	case f.Kind == KindEnum:
+		s = "enum(" + strings.Join(f.Words, ", ") + ")"
+	case f.Kind == KindObject && f.Type != nil && f.Type.Name != "":
+		s = f.Type.Name
+	case f.Kind == KindObject:
+		s = "{ … }"
+	default:
+		s = f.Kind.String()
+	}
+	if f.Optional {
+		return "opt(" + s + ")"
+	}
+	return s
+}
+
+// TypeString returns the field's type as written in a schema: "list(num)".
+func (f *Field) TypeString() string { return typeExprOf(f) }
 
 // checkCycles rejects a type that contains itself.
 func checkCycles(t *Type, stack []*Type) error {
@@ -455,10 +587,10 @@ func checkCycles(t *Type, stack []*Type) error {
 	return nil
 }
 
-// linkItems sets each object event list's Type to its item type.
+// linkItems sets each object list's Type to its item type.
 func linkItems(t *Type) {
 	for _, f := range t.Fields {
-		if f.Kind == KindEvent && f.Item.Kind == KindObject {
+		if f.Kind == KindList && f.Item.Kind == KindObject {
 			f.Type = f.Item.Type
 		}
 		if f.Type != nil && f.Type.Name == "" {
@@ -467,7 +599,7 @@ func linkItems(t *Type) {
 	}
 }
 
-// derive fills in slots and events, children first.
+// derive fills in each type's lists, children first.
 func derive(t *Type, done map[*Type]bool) error {
 	if done[t] {
 		return nil
@@ -480,20 +612,145 @@ func derive(t *Type, done map[*Type]bool) error {
 			}
 		}
 		switch {
-		case f.Kind == KindEvent:
-			t.slots = append(t.slots, f)
-		case f.Kind == KindObject && f.Type.events:
-			if f.Optional {
-				return &SchemaError{Msg: fmt.Sprintf("optional field %s can't contain event lists", f.Name)}
+		case f.Kind == KindList:
+			t.lists = append(t.lists, ListRef{f.Name, f})
+		case f.Kind == KindObject:
+			if f.Optional && len(f.Type.lists) > 0 {
+				return &SchemaError{Msg: fmt.Sprintf("%s: an opt object can't contain lists", f.Name)}
 			}
-			t.slots = append(t.slots, f)
+			for _, l := range f.Type.lists {
+				t.lists = append(t.lists, ListRef{f.Name + "." + l.Rel, l.Field})
+			}
 		}
 	}
-	if len(t.slots) > 64 {
-		return &SchemaError{Msg: "an object can have at most 64 event lists and nested objects with event lists"}
-	}
-	t.events = len(t.slots) > 0
 	return nil
+}
+
+// plainLeaf returns the path of a plain value in t, or "".
+func plainLeaf(t *Type, prefix string) string {
+	for _, f := range t.Fields {
+		if f.IsLeaf() {
+			return prefix + f.Name
+		}
+		if f.Kind == KindObject {
+			if l := plainLeaf(f.Type, prefix+f.Name+"."); l != "" {
+				return l
+			}
+		}
+	}
+	return ""
+}
+
+// Field finds the field a path names, or nil. Item numbers and * both stand
+// for an item: "sessions.12.name" and "sessions.*.name" are the same field.
+func (s *Schema) Field(path string) *Field {
+	var f *Field
+	t := s.Root
+	for _, seg := range segments(path) {
+		switch {
+		case f != nil && f.Kind == KindList:
+			if seg != "*" && !isIndex(strings.TrimPrefix(seg, "-")) {
+				return nil
+			}
+			f = f.Item
+		case t == nil:
+			return nil
+		default:
+			if f = t.Field(seg); f == nil {
+				return nil
+			}
+		}
+		t = nil
+		if f.Kind == KindObject {
+			t = f.Type
+		}
+	}
+	return f
+}
+
+// extend checks that s can follow old in a file (SPEC §3), and gives old's
+// lists the same slots in s, with new lists after them.
+func (s *Schema) extend(old *Schema) error {
+	if s.Root.Name != old.Root.Name {
+		return &SchemaError{Msg: fmt.Sprintf("the root is %s in the file, not %s", old.Root.Name, s.Root.Name)}
+	}
+	return extendType(s.Root, old.Root, s.Root.Name, map[[2]*Type]bool{})
+}
+
+func extendType(t, old *Type, path string, seen map[[2]*Type]bool) error {
+	if seen[[2]*Type{t, old}] {
+		return nil
+	}
+	seen[[2]*Type{t, old}] = true
+	for _, of := range old.Fields {
+		f := t.Field(of.Name)
+		if f == nil {
+			return &SchemaError{Msg: fmt.Sprintf("%s.%s is in the file's schema and can't be dropped", path, of.Name)}
+		}
+		if err := extendField(f, of, path+"."+f.Name, seen); err != nil {
+			return err
+		}
+	}
+	for _, f := range t.Fields {
+		if old.Field(f.Name) == nil && !canBeAbsent(f) {
+			return &SchemaError{Msg: fmt.Sprintf("%s.%s is new: old items have no value for it, so it needs opt or a default", path, f.Name)}
+		}
+	}
+	var lists []ListRef
+	for _, l := range old.lists {
+		lists = append(lists, t.lists[t.slot(l.Rel)])
+	}
+	for _, l := range t.lists {
+		if old.slot(l.Rel) < 0 {
+			lists = append(lists, l)
+		}
+	}
+	t.lists = lists
+	return nil
+}
+
+func extendField(f, old *Field, path string, seen map[[2]*Type]bool) error {
+	changed := func() error {
+		return &SchemaError{Msg: fmt.Sprintf("%s is %s in the file's schema and can't become %s", path, typeExprOf(old), typeExprOf(f))}
+	}
+	isText := func(k Kind) bool { return k == KindStr || k == KindText }
+	if f.Kind != old.Kind && !(isText(f.Kind) && isText(old.Kind)) {
+		return changed()
+	}
+	if old.Optional && !f.Optional && !f.HasDefault {
+		return changed()
+	}
+	for _, w := range old.Words {
+		if !hasWord(f.Words, w) {
+			return changed()
+		}
+	}
+	switch f.Kind {
+	case KindList:
+		return extendField(f.Item, old.Item, path, seen)
+	case KindObject:
+		if f.Type.Name != old.Type.Name {
+			return changed()
+		}
+		return extendType(f.Type, old.Type, path, seen)
+	}
+	return nil
+}
+
+// canBeAbsent reports whether an object written before f existed can be read.
+func canBeAbsent(f *Field) bool {
+	switch {
+	case f.Optional || f.HasDefault || f.Kind == KindList:
+		return true
+	case f.Kind != KindObject:
+		return false
+	}
+	for _, x := range f.Type.Fields {
+		if !canBeAbsent(x) {
+			return false
+		}
+	}
+	return true
 }
 
 // segments splits a path into its dotted parts.

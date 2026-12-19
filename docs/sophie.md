@@ -1,8 +1,10 @@
-# Sophie
+# Sophie: the sample schema
+
+The Sophie described here is the design trak was first tried on. `sophie-gen` writes files with this schema, for testing the reader and the viewer. The application itself, and its schema, live in their own repositories.
 
 Nov 12, 2026 · Joel Chenette
 
-Sophie is an agent harness for chat-only model APIs. The model's every reply is a bash script; Sophie checks it, runs it, and feeds the result back. All state, configuration included, lives in one trak 1.2 file.
+Sophie is an agent harness for chat-only model APIs. The model's every reply is a bash script; Sophie checks it, runs it, and feeds the result back. All state, configuration included, lives in one trak file.
 
 ## Backends and login
 
@@ -33,43 +35,43 @@ When token use passes the session's threshold, Sophie sends the compaction promp
 
 ## Configuration
 
-Configuration is part of the trak tree, not a separate file. Each setting is an event list, so a change is one small append, the current value is the latest item, and every past value stays on record. The UI and CLI edit settings by appending.
+Configuration is part of the trak tree, not a separate file. Each setting is a list, so a change is one small append, the current value is the latest item, and every past value stays on record. The UI and CLI edit settings by appending.
 
 ## Schema
 
-The whole application is one trak 1.2 root. Defaults are versioned settings, so the history of every setting is on record. A session captures its setup when it's created, and points at the exact prompt versions it uses.
+The whole application is one trak root. Defaults are versioned settings, so the history of every setting is on record. A session captures its setup when it's created, and points at the exact prompt versions it uses.
 
 ```
 # Sophie: an agent harness for chat-only model APIs.
 root sophie {
-  version: str,                       # Sophie version that created the file
+  version: list(str),                       # Sophie version that created the file
   defaults: settings,                 # session defaults and their history
-  logins: event login,
-  quota: event quota,
-  sessions: event session,
+  logins: list(login),
+  quota: list(quota),
+  sessions: list(session),
 }
 
 # Session defaults. Each setting is an event list; its latest item is current.
 object settings {
-  backend: event enum(commercial, govcloud),
-  model: event str,
-  effort: event str,
-  workdir: event str,                 # directory new sessions run in
-  compact_at: event num,              # token count that triggers compaction
-  nanny: event enum(on, off),         # approve each script before it runs
-  retry_quota: event enum(on, off),   # wait out a quota block, then retry
+  backend: list(enum(commercial, govcloud)) = commercial,
+  model: list(str) = "atlas-2-large",
+  effort: list(str) = "high",
+  workdir: list(str),                 # directory new sessions run in
+  compact_at: list(num) = 150000,         # token count that triggers compaction
+  nanny: list(enum(on, off)) = off,   # approve each script before it runs
+  retry_quota: list(enum(on, off)),   # wait out a quota block, then retry
   watchdog: {                         # limits, seconds
-    w1: event num,
-    w2: event num,
-    w3: event num,
-    w4: event num,
-    check: event num,                 # hard limit on a watchdog turn's script
+    w1: list(num),
+    w2: list(num),
+    w3: list(num),
+    w4: list(num),
+    check: list(num),                 # hard limit on a watchdog turn's script
   },
   prompts: {
-    base: event |str,                 # opens every API session
-    watchdog: event |str,
-    timeout: event |str,
-    compaction: event |str,
+    base: list(text),                 # opens every API session
+    watchdog: list(text),
+    timeout: list(text),
+    compaction: list(text),
   },
 }
 
@@ -77,28 +79,28 @@ object settings {
 object login {
   backend: enum(commercial, govcloud),
   outcome: enum(ok, failed),
-  expires: num?,                      # end of the one-hour login, ms since epoch
-  error: str?,
+  expires: opt(num),                      # end of the one-hour login, ms since epoch
+  error: opt(str),
 }
 
 # The 24-hour quota changed state.
 object quota {
   backend: enum(commercial, govcloud),
   state: enum(blocked, open),
-  seen_in: path?,                     # the turn that hit the block
+  seen_in: opt(path),                     # the turn that hit the block
 }
 
 # One Sophie session, spanning any number of API sessions.
 object session {
   setup: setup,                       # fixed when the session is created
-  spawned_by: path?,                  # the turn of the agent that started it
-  name: event str,
-  nanny: event enum(on, off),
-  state: event enum(active, archived),
-  turns: event turn,
-  messages: event message,            # the chat window
-  compactions: event compaction,
-  results: event result,              # task-complete calls
+  spawned_by: opt(path),                  # the turn of the agent that started it
+  name: list(str),
+  nanny: list(enum(on, off)),
+  state: list(enum(active, archived)),
+  turns: list(turn),
+  messages: list(message),            # the chat window
+  compactions: list(compaction),
+  results: list(result),              # task-complete calls
 }
 
 # A session's setup, resolved from the defaults and the user's overrides.
@@ -134,41 +136,41 @@ object context {
 object turn {
   kind: enum(user, auto, watchdog, timeout, resume),
   api_session: str,
-  about: path?,                       # watchdog, timeout: the running turn; resume: the compaction
+  about: opt(path),                       # watchdog, timeout: the running turn; resume: the compaction
   latency: num,                       # ms from send to reply
   retries: num,                       # API retries before the reply
-  prompt: |str,                       # the full text sent
-  reply: |str,                        # the bash script
+  prompt: text,                       # the full text sent
+  reply: text,                        # the bash script
   context: context,                   # after the reply
   check: enum(ok, syntax, no_start),  # bash -n and the start call
-  check_error: |str?,
-  launch: event launch,
-  exit: event exit,
+  check_error: opt(text),
+  launch: list(launch),
+  exit: list(exit),
 }
 
 # The script was approved or rejected, and started if approved.
 object launch {
   approval: enum(auto, approved, edited, rejected),
-  edited: |str?,                      # the script as the user changed it
+  edited: opt(text),                      # the script as the user changed it
   level: enum(w1, w2, w3, w4),
   summary: str,                       # from sophie_start
-  pid: num?,
+  pid: opt(num),
 }
 
 # The script ended.
 object exit {
   reason: enum(done, killed, timeout),
-  code: num?,
-  stdout: |str,
-  stderr: |str,
+  code: opt(num),
+  stdout: text,
+  stderr: text,
   duration: num,                      # ms
 }
 
 # A chat line, from the user or from sophie_chat.
 object message {
   from: enum(user, agent),
-  text: |str,
-  turn: path?,                        # agent: the turn that sent it
+  text: text,
+  turn: opt(path),                        # agent: the turn that sent it
 }
 
 # A handover to a new API session.
@@ -176,18 +178,18 @@ object compaction {
   from_session: str,
   to_session: str,
   at: context,
-  prompt: |str,
-  handover: |str,
+  prompt: text,
+  handover: text,
 }
 
 # A sophie_done call.
 object result {
-  message: |str,
+  message: text,
   turn: path,
 }
 ```
 
-| Event list | Appended when | Covers |
+| List | Appended when | Covers |
 |---|---|---|
 | `defaults.*` | A default changes | Configuration history |
 | `logins` | A login attempt finishes | Authentication and expiry |

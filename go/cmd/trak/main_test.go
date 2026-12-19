@@ -19,23 +19,28 @@ func runCLI(args ...string) (int, string, string) {
 }
 
 func TestCLI(t *testing.T) {
-	ok := vectorPath("valid", "004-nested")
+	ok := vectorPath("valid", "004-deep")
 	cases := []struct {
 		args []string
 		code int
 		out  string
 	}{
-		{[]string{"check", ok}, 0, "ok, 9 versions"},
-		{[]string{"check", vectorPath("invalid", "010-not-a-path-copy")}, 1, ""},
+		{[]string{"check", ok}, 0, "ok, 24 versions"},
+		{[]string{"check", vectorPath("invalid", "011-wrong-index")}, 1, ""},
 		{[]string{"stat", ok}, 0, "footer bytes"},
-		{[]string{"schema", ok}, 0, "root nest {"},
-		{[]string{"get", ok, "items.1.extra.why"}, 0, "because\nof this\n"},
-		{[]string{"get", ok, "items.1"}, 0, "items.1.meta.owner: bo"},
-		{[]string{"get", ok, "config.limits.soft"}, 0, "2 items"},
-		{[]string{"get", ok, "config.limits.soft.0", "--at", "3"}, 0, "10\n"},
-		{[]string{"get", ok, "."}, 0, "items: 2 items"},
-		{[]string{"get", ok, "items.0.extra.why"}, 1, ""},
-		{[]string{"get", ok, "items", "--at", "x"}, 2, ""},
+		{[]string{"schema", ok}, 0, "root deep {"},
+		{[]string{"get", ok, "a.1.b.1.meta.why"}, 0, "because\nof this\n"},
+		{[]string{"get", ok, "a.1.b.1"}, 0, "a.1.b.1.meta.when: now"},
+		{[]string{"get", ok, "a.0.b.1.in.c"}, 0, "2 items"},
+		{[]string{"get", ok, "a", "--at", "2"}, 0, "a: 1 items"},
+		{[]string{"get", ok, "a", "--at", "2026-11-13T09:00:09Z"}, 0, "a: 2 items"},
+		{[]string{"get", ok, "."}, 0, "a: 4 items"},
+		{[]string{"get", ok, "a.0.b.0.meta"}, 0, ""},
+		{[]string{"get", ok, "a.9"}, 1, ""},
+		{[]string{"get", ok, "a", "--at", "x"}, 2, ""},
+		{[]string{"get", vectorPath("valid", "008-removal"), "builds"}, 0, "removed"},
+		{[]string{"search", ok, "BECAUSE"}, 0, "a.2.b.1.meta.why: because of this"},
+		{[]string{"convert", filepath.Join("..", "..", "internal", "convert", "testdata", "001-ci.trak"), filepath.Join(t.TempDir(), "new.trak")}, 0, "appends"},
 		{[]string{"get", ok}, 2, ""},
 		{[]string{"nope"}, 2, ""},
 		{nil, 2, ""},

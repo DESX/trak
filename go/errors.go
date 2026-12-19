@@ -23,18 +23,19 @@ func formatErr(offset int64, format string, args ...any) *FormatError {
 	return &FormatError{Msg: fmt.Sprintf(format, args...), Offset: offset}
 }
 
-// UnsupportedVersionError reports a file whose major version is not 1. It
+// UnsupportedVersionError reports a file this package can't read. Convert
+// a 1.2 file with trak convert. It
 // unwraps to a *FormatError.
 type UnsupportedVersionError struct {
 	Version string
 }
 
 func (e *UnsupportedVersionError) Error() string {
-	return fmt.Sprintf("unsupported major version %s (at byte 5)", e.Version)
+	return fmt.Sprintf("unsupported version %s (at byte 5): this is trak 2.0; trak convert reads 1.2 files", e.Version)
 }
 
 func (e *UnsupportedVersionError) Unwrap() error {
-	return &FormatError{Msg: "unsupported major version " + e.Version, Offset: 5}
+	return &FormatError{Msg: "unsupported version " + e.Version, Offset: 5}
 }
 
 // SchemaError reports an invalid schema definition. Line and Column are
@@ -68,9 +69,6 @@ var (
 	ErrLocked = errors.New("trak: file is locked by another writer")
 	// ErrClosed is returned when using a closed reader or writer.
 	ErrClosed = errors.New("trak: closed")
-	// ErrNotFound is returned for an unknown type or event number.
+	// ErrNotFound is returned for a path, item or version that doesn't exist.
 	ErrNotFound = errors.New("trak: not found")
-	// ErrBadCursor is returned by Reader.Before and Reader.After for a cursor
-	// that isn't where an object of the file starts.
-	ErrBadCursor = errors.New("trak: bad cursor")
 )

@@ -1,0 +1,150 @@
+{
+ "dumps": {
+  "0": {
+   "counts": [],
+   "links": [],
+   "notes": [],
+   "states": [],
+   "words": []
+  },
+  "1": {
+   "counts": [],
+   "links": [],
+   "notes": [],
+   "states": [],
+   "words": [
+    "hello"
+   ]
+  },
+  "2": {
+   "counts": [],
+   "links": [],
+   "notes": [],
+   "states": [],
+   "words": [
+    "hello",
+    ""
+   ]
+  },
+  "3": {
+   "counts": [],
+   "links": [],
+   "notes": [
+    "line one\nline two\n"
+   ],
+   "states": [],
+   "words": [
+    "hello",
+    ""
+   ]
+  },
+  "4": {
+   "counts": [],
+   "links": [],
+   "notes": [
+    "line one\nline two\n",
+    "--[ notes ]--\n==[ fake.0 9 20261113T090000.000Z ]==A\n--[ /notes ]--"
+   ],
+   "states": [],
+   "words": [
+    "hello",
+    ""
+   ]
+  },
+  "5": {
+   "counts": [
+    "-1.5e-3"
+   ],
+   "links": [],
+   "notes": [
+    "line one\nline two\n",
+    "--[ notes ]--\n==[ fake.0 9 20261113T090000.000Z ]==A\n--[ /notes ]--"
+   ],
+   "states": [],
+   "words": [
+    "hello",
+    ""
+   ]
+  },
+  "6": {
+   "counts": [
+    "-1.5e-3"
+   ],
+   "links": [],
+   "notes": [
+    "line one\nline two\n",
+    "--[ notes ]--\n==[ fake.0 9 20261113T090000.000Z ]==A\n--[ /notes ]--"
+   ],
+   "states": [
+    "c"
+   ],
+   "words": [
+    "hello",
+    ""
+   ]
+  },
+  "7": {
+   "counts": [
+    "-1.5e-3"
+   ],
+   "links": [
+    "words.1"
+   ],
+   "notes": [
+    "line one\nline two\n",
+    "--[ notes ]--\n==[ fake.0 9 20261113T090000.000Z ]==A\n--[ /notes ]--"
+   ],
+   "states": [
+    "c"
+   ],
+   "words": [
+    "hello",
+    ""
+   ]
+  },
+  "8": {
+   "counts": [
+    "-1.5e-3"
+   ],
+   "links": [
+    "words.1",
+    "notes"
+   ],
+   "notes": [
+    "line one\nline two\n",
+    "--[ notes ]--\n==[ fake.0 9 20261113T090000.000Z ]==A\n--[ /notes ]--"
+   ],
+   "states": [
+    "c"
+   ],
+   "words": [
+    "hello",
+    ""
+   ]
+  },
+  "9": {
+   "counts": [
+    "-1.5e-3"
+   ],
+   "links": [
+    "words.1",
+    "notes"
+   ],
+   "notes": [
+    "line one\nline two\n",
+    "--[ notes ]--\n==[ fake.0 9 20261113T090000.000Z ]==A\n--[ /notes ]--"
+   ],
+   "states": [
+    "c"
+   ],
+   "words": [
+    "hello",
+    "",
+    "日本語 🎉\r"
+   ]
+  }
+ },
+ "removed": {},
+ "size": 817,
+ "version": 9
+}

@@ -22,11 +22,7 @@ var Schema string
 
 // FileSchema is Schema with a description of the file Generate writes for cfg.
 func FileSchema(cfg Config) string {
-	how := map[trak.Policy]string{
-		trak.Reference: "Reference policy: every footer node is written in full. The baseline that other writers are checked against.",
-		trak.Delta:     "Delta policy: most footer nodes are written as changes to an earlier full node, so footers are about half the size. Same content as the reference file of the same seed and size.",
-	}[cfg.Policy]
-	return fmt.Sprintf("# A synthetic Sophie log: sophie-gen --size %s --seed %d --policy %s.\n# %s\n\n%s", sizeName(cfg.Size), cfg.Seed, cfg.Policy, how, Schema)
+	return fmt.Sprintf("# A synthetic Sophie log: sophie-gen --size %s --seed %d.\n\n%s", sizeName(cfg.Size), cfg.Seed, Schema)
 }
 
 func sizeName(n int64) string {
@@ -43,9 +39,8 @@ func sizeName(n int64) string {
 
 // Config sets what Generate writes.
 type Config struct {
-	Size     int64 // the target size with the reference policy
+	Size     int64 // the target size
 	Seed     uint64
-	Policy   trak.Policy
 	Progress func(Stats) // called every 10,000 appends
 }
 
@@ -61,10 +56,9 @@ type Stats struct {
 	Elapsed   time.Duration
 }
 
-// bodyShare is the part of a reference-policy file that is bodies, measured on
-// generated files. The run stops once the bodies reach it, so every policy
-// gets the same content.
-const bodyShare = 0.73
+// bodyShare is the part of a file that is bodies, measured on generated files. The
+// run stops once the bodies reach it.
+const bodyShare = 0.93
 
 // fullSize is the size the session counts are tuned for: at 5 GB the largest
 // session reaches over 200,000 turns.
@@ -139,16 +133,16 @@ func Generate(name string, cfg Config) (Stats, error) {
 	g.scale = float64(cfg.Size) / fullSize
 	g.now = time.Date(2026, 3, 2, 8, 0, 0, 0, time.UTC).UnixMilli()
 	os.Remove(name)
-	w, err := trak.Create(name, FileSchema(cfg), map[string]any{"version": "sophie 0.9.3"}, time.UnixMilli(g.now), &trak.Options{Policy: cfg.Policy})
+	w, err := trak.OpenWriter(name, FileSchema(cfg), nil)
 	if err != nil {
 		return g.st, err
 	}
 	g.w = w
 	defer w.Close()
-	if err := g.run(); err != nil {
+	if err := w.Bulk(g.run); err != nil {
 		return g.st, err
 	}
-	g.st.Bytes = w.File().Size()
+	g.st.Bytes = w.Size()
 	g.st.Elapsed = time.Since(g.start)
 	for _, s := range g.sessions {
 		if s.turns > g.st.MaxTurns {
@@ -159,7 +153,7 @@ func Generate(name string, cfg Config) (Stats, error) {
 }
 
 func (g *gen) append(list string, val any) error {
-	a, err := g.w.Append(list, val, time.UnixMilli(g.now))
+	a, err := g.w.AppendAt(list, val, time.UnixMilli(g.now))
 	if err != nil {
 		return fmt.Errorf("append %s: %w", list, err)
 	}
@@ -334,6 +328,7 @@ func (g *gen) initDefaults() error {
 		g.agents[p] = g.doc(2000 + g.r.IntN(5000))
 	}
 	sets := []op{
+		{"version", "sophie 0.9.3"},
 		{"defaults.backend", g.backend}, {"defaults.model", g.model}, {"defaults.effort", g.effort},
 		{"defaults.workdir", g.workdir}, {"defaults.compact_at", g.compactAt}, {"defaults.nanny", g.nanny},
 		{"defaults.retry_quota", g.retry},

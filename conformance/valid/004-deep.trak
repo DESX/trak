@@ -1,0 +1,76 @@
+trak 2.0
+# A file description.
+# Two lines.
+
+# The root.
+root deep {
+  a: list(a),
+}
+
+object a {
+  x: num = 7,
+  b: list({ y: opt(num), meta: opt({ why: text, when: str = "now" }), in: { c: list(enum(on, off)) } }),
+}
+##[ schema ]##iBA
+x: 0
+==[ a.0 1 20261113T090001.000Z ]==FC
+y: 0
+==[ a.0.b.0 2 20261113T090002.000Z ]==FCA
+c: on
+==[ a.0.b.0.in.c.0 3 20261113T090003.000Z ]==GC
+--[ meta.why ]--
+because
+of this
+--[ /meta.why ]--
+==[ a.0.b.1 4 20261113T090004.000Z ]==bZABPA
+##[ index 4 20261113T090004.000Z ]##BAAjGABACdSABCfUBAfUAABAECAABAChPDA
+c: on
+==[ a.0.b.1.in.c.0 5 20261113T090005.000Z ]==GC
+y: 2
+==[ a.0.b.2 6 20261113T090006.000Z ]==FCA
+c: on
+==[ a.0.b.2.in.c.0 7 20261113T090007.000Z ]==GC
+x: 1
+==[ a.1 8 20261113T090008.000Z ]==FC
+##[ index 8 20261113T090008.000Z ]##ChQhQtPABACfNAABACbQABDqDBhQfUBAgRCAABAGDABCrYEArYAABAEFA
+y: 0
+==[ a.1.b.0 9 20261113T090009.000Z ]==FCA
+c: on
+==[ a.1.b.0.in.c.0 10 20261113T090010.000Z ]==GC
+--[ meta.why ]--
+because
+of this
+--[ /meta.why ]--
+==[ a.1.b.1 11 20261113T090011.000Z ]==bZABPA
+c: on
+==[ a.1.b.1.in.c.0 12 20261113T090012.000Z ]==GC
+##[ index 12 20261113T090012.000Z ]##DjVAbgZABACfWAABACAABChZBAfWCAABAEDABCbfIEjVrYEAABAEFA
+y: 2
+==[ a.1.b.2 13 20261113T090013.000Z ]==FCA
+c: on
+==[ a.1.b.2.in.c.0 14 20261113T090014.000Z ]==GC
+x: 2
+==[ a.2 15 20261113T090015.000Z ]==FC
+y: 0
+==[ a.2.b.0 16 20261113T090016.000Z ]==FCA
+##[ index 16 20261113T090016.000Z ]##EhNhNbrZABACdNABDsZBhNfWChNhNBAABAGCAABACAABDbqIEuVrYDAwOEAABAGFA
+c: on
+==[ a.2.b.0.in.c.0 17 20261113T090017.000Z ]==GC
+--[ meta.why ]--
+because
+of this
+--[ /meta.why ]--
+==[ a.2.b.1 18 20261113T090018.000Z ]==bZABPA
+c: on
+==[ a.2.b.1.in.c.0 19 20261113T090019.000Z ]==GC
+y: 2
+==[ a.2.b.2 20 20261113T090020.000Z ]==FCA
+##[ index 20 20261113T090020.000Z ]##FjWjWcfTABAChSAABACbWABDnUBAjVCAdZAABAGDABDceCEbiPrYDjWwOEAABAGFA
+c: on
+==[ a.2.b.2.in.c.0 21 20261113T090021.000Z ]==GC
+==[ a.3 22 20261113T090022.000Z ]==AA
+c: off
+==[ a.0.b.1.in.c.1 23 20261113T090023.000Z ]==HD
+c: off
+==[ a.2.b.0.in.c.1 24 20261113T090024.000Z ]==HD
+##[ index 24 20261113T090024.000Z ]##GhYbhDcrPBCcdNAcbJAABAEBABDcoDBcfQfUCAgRCbuLABAGDABCtOAtOAABAEFAABACfUABDzQGAjVChYdZHAABAGIABEcpYEArYDvSwOJAxEAABAIKA

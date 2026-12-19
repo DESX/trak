@@ -1,0 +1,22 @@
+trak 2.0
+# A CI server.
+root ci {
+  name: list(str) = "ci",
+  builds: list(build),
+  config: {                    # settings
+    retries: list(num) = 2,
+    motto: list(text) = "Build it.
+Then \"test\" it.",
+  },
+}
+
+# One build.
+object build {
+  user: str,                   # who started it
+  status: list(enum(running, ok, failed)) = running,
+  log: text,
+  host: { name: str, cores: opt(num), os: enum(linux, windows) = linux },
+  parent: opt(path),
+  steps: list({ what: str, notes: { log: list(str) } }),
+}
+##[ schema ]##tJA

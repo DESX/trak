@@ -1,31 +1,38 @@
 package trak
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
 const ciSchema = `# A CI server.
 root ci {
-  name: str,
-  builds: event build,
+  name: list(str) = "ci",
+  builds: list(build),
   config: {                    # settings
-    retries: event num,
+    retries: list(num) = 2,
+    motto: list(text) = "Build it.
+Then \"test\" it.",
   },
 }
 
 # One build.
 object build {
   user: str,                   # who started it
-  status: event enum(running, ok, failed),
-  log: |str,
-  host: { name: str, cores: num? },
-  parent: path?,
+  status: list(enum(running, ok, failed)) = running,
+  log: text,
+  host: { name: str, cores: opt(num), os: enum(linux, windows) = linux },
+  parent: opt(path),
+  steps: list({ what: str, notes: { log: list(str) } }),
 }
 `
 
@@ -33,42 +40,28 @@ var t0 = time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)
 
 func at(i int) time.Time { return t0.Add(time.Duration(i) * time.Second) }
 
-func mustCreate(t testing.TB, policy Policy) (*Writer, string) {
+// create makes a file whose clock ticks a second for each append.
+func create(t testing.TB, name, schema string, every int) *Writer {
 	t.Helper()
-	name := filepath.Join(t.TempDir(), "ci.trak")
-	w, err := Create(name, ciSchema, map[string]any{"name": "ci-1"}, t0, &Options{Policy: policy})
+	n := 0
+	w, err := OpenWriter(name, schema, &Options{Now: func() time.Time { n++; return at(n) }})
 	if err != nil {
 		t.Fatal(err)
 	}
+	w.indexEvery = every
 	t.Cleanup(func() { w.Close() })
-	return w, name
+	return w
 }
 
-func mustAppend(t testing.TB, w *Writer, list string, v any, i int) Append {
+func temp(t testing.TB) string { return filepath.Join(t.TempDir(), "x.trak") }
+
+func app(t testing.TB, w *Writer, list string, v any) Append {
 	t.Helper()
-	a, err := w.Append(list, v, at(i))
+	a, err := w.Append(list, v)
 	if err != nil {
 		t.Fatalf("append %s: %v", list, err)
 	}
 	return a
-}
-
-func get(t testing.TB, f *File, path string, v uint64) any {
-	t.Helper()
-	x, err := f.Get(path, v)
-	if err != nil {
-		t.Fatalf("get %s at %d: %v", path, v, err)
-	}
-	return x
-}
-
-func str(t testing.TB, f *File, path string, v uint64) string {
-	t.Helper()
-	l, ok := get(t, f, path, v).(Leaf)
-	if !ok {
-		t.Fatalf("%s is not a leaf", path)
-	}
-	return l.String()
 }
 
 func build(i int) map[string]any {
@@ -76,238 +69,547 @@ func build(i int) map[string]any {
 		"host": map[string]any{"name": "h", "cores": i}}
 }
 
-func TestRoundTrip(t *testing.T) {
-	for _, policy := range []Policy{Reference, Delta} {
-		t.Run(policy.String(), func(t *testing.T) {
-			w, name := mustCreate(t, policy)
-			n := 0
-			for i := 0; i < 300; i++ {
-				n++
-				mustAppend(t, w, "builds", build(i), n)
-				n++
-				mustAppend(t, w, fmt.Sprintf("builds.%d.status", i), "running", n)
-				if i%3 == 0 {
-					n++
-					mustAppend(t, w, fmt.Sprintf("builds.%d.status", i/2), "ok", n)
+func text(t testing.TB, v *View, path string) string {
+	t.Helper()
+	s, err := v.Text(path)
+	if err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	return s
+}
+
+func dumpOf(t testing.TB, v *View) any {
+	t.Helper()
+	d, err := Dump(v.Root())
+	if err != nil {
+		t.Fatalf("dump at %d: %v", v.Version(), err)
+	}
+	return d
+}
+
+// TestEveryMoment writes a random history next to a plain copy of it in memory, and
+// requires every version, read in every way, to match.
+func TestEveryMoment(t *testing.T) {
+	for _, every := range []int{1, 7, 40, 5000} {
+		t.Run(fmt.Sprint(every), func(t *testing.T) {
+			name := temp(t)
+			w := create(t, name, ciSchema, every)
+			r := rand.New(rand.NewPCG(5, uint64(every)))
+			type step struct {
+				what string
+				log  []string
+			}
+			type bld struct {
+				user, log string
+				status    []string
+				steps     []*step
+				gone      bool
+			}
+			var builds []*bld
+			var retries []string
+			dump := func() any {
+				bs := []any{}
+				for i, b := range builds {
+					if b.gone {
+						continue
+					}
+					st, steps := []any{}, []any{}
+					for _, s := range b.status {
+						st = append(st, s)
+					}
+					for _, s := range b.steps {
+						log := []any{}
+						for _, l := range s.log {
+							log = append(log, l)
+						}
+						steps = append(steps, map[string]any{"what": s.what, "notes": map[string]any{"log": log}})
+					}
+					bs = append(bs, map[string]any{"user": b.user, "log": b.log, "parent": nil, "status": st, "steps": steps,
+						"host": map[string]any{"name": "h", "cores": fmt.Sprint(i), "os": "linux"}})
 				}
-				if i%50 == 0 {
-					n++
-					mustAppend(t, w, "config.retries", i, n)
+				rs := []any{}
+				for _, x := range retries {
+					rs = append(rs, x)
+				}
+				return map[string]any{"name": []any{}, "builds": bs, "config": map[string]any{"retries": rs, "motto": []any{}}}
+			}
+			want := []any{dump()}
+			for len(want) < 400 {
+				i := 0
+				if len(builds) > 0 {
+					i = r.IntN(len(builds))
+				}
+				switch x := r.IntN(12); {
+				case len(builds) == 0 || x < 4:
+					i = len(builds)
+					b := build(i)
+					builds = append(builds, &bld{user: b["user"].(string), log: b["log"].(string)})
+					app(t, w, "builds", b)
+				case x < 6:
+					s := []string{"ok", "failed"}[r.IntN(2)]
+					builds[i].status = append(builds[i].status, s)
+					app(t, w, fmt.Sprintf("builds.%d.status", i), s)
+				case x < 8:
+					builds[i].steps = append(builds[i].steps, &step{what: "make"})
+					app(t, w, fmt.Sprintf("builds.%d.steps", i), map[string]any{"what": "make"})
+				case x < 9 && len(builds[i].steps) > 0:
+					j := r.IntN(len(builds[i].steps))
+					s := builds[i].steps[j]
+					s.log = append(s.log, fmt.Sprint(len(want)))
+					app(t, w, fmt.Sprintf("builds.%d.steps.%d.notes.log", i, j), fmt.Sprint(len(want)))
+				case x < 11:
+					b := builds[i]
+					b.gone = !b.gone
+					op := w.Restore
+					if b.gone {
+						op = w.Remove
+					}
+					if _, err := op(fmt.Sprintf("builds.%d", i)); err != nil {
+						t.Fatal(err)
+					}
+				default:
+					retries = append(retries, fmt.Sprint(x))
+					app(t, w, "config.retries", x)
+				}
+				want = append(want, dump())
+			}
+			compare := func(f *File, how string) {
+				t.Helper()
+				for v := len(want) - 1; v >= 0; v -= 1 + r.IntN(3) {
+					view, err := f.At(uint64(v))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got := dumpOf(t, view); !reflect.DeepEqual(got, want[v]) {
+						t.Fatalf("%s: version %d:\n got %v\nwant %v", how, v, got, want[v])
+					}
+					byTime, err := f.AsOf(at(v).Add(time.Millisecond))
+					if err != nil || byTime.Version() != uint64(v) {
+						t.Fatalf("%s: as of version %d's time: %v %v", how, v, byTime, err)
+					}
 				}
 			}
-			w.Close()
+			compare(w.File, "writer")
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := Check(name, nil); err != nil {
+				t.Fatal(err)
+			}
 			f, err := Open(name)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer f.Close()
-			if f.Version() != uint64(n+1) {
-				t.Fatalf("version %d, want %d", f.Version(), n+1)
-			}
-			v := f.Version()
-			if got := str(t, f, "name", v); got != "ci-1" {
-				t.Errorf("name = %q", got)
-			}
-			l := get(t, f, "builds", v).(*List)
-			if l.Len() != 300 {
-				t.Fatalf("builds: %d", l.Len())
-			}
-			for i := 0; i < 300; i++ {
-				if got := str(t, f, fmt.Sprintf("builds.%d.log", i), v); got != fmt.Sprintf("line 1\n--[ log ]--\nbuild %d", i) {
-					t.Fatalf("build %d log = %q", i, got)
-				}
-				if got := str(t, f, fmt.Sprintf("builds.%d.host.cores", i), v); got != fmt.Sprint(i) {
-					t.Fatalf("build %d cores = %q", i, got)
-				}
-			}
-			if got := str(t, f, "builds.-1.user", v); got != "u299" {
-				t.Errorf("last user %q", got)
-			}
-			st := get(t, f, "builds.11.status", v).(*List)
-			if st.Len() != 1 {
-				t.Errorf("builds.11.status: %d", st.Len())
-			}
-			st = get(t, f, "builds.12.status", v).(*List)
-			if st.Len() != 2 || str(t, f, "builds.12.status.1", v) != "ok" {
-				t.Errorf("builds.12.status: %d", st.Len())
-			}
-			// Old versions: at version 3 there was one build with one status.
-			if l := get(t, f, "builds", 3).(*List); l.Len() != 1 {
-				t.Errorf("builds at 3: %d", l.Len())
-			}
-			if l := get(t, f, "builds", 1).(*List); l.Len() != 0 {
-				t.Errorf("builds at 1: %d", l.Len())
-			}
-			if got := str(t, f, "config.retries.-1", v); got != "250" {
-				t.Errorf("retries = %q", got)
-			}
-			// Object versions: build 12 changed twice.
-			b := get(t, f, "builds.12", v).(*Object)
-			if k, _ := b.K(); k != 2 {
-				t.Errorf("build 12 k = %d", k)
-			}
-			b0, err := b.Version(0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if l, _ := b0.List("status"); l.Len() != 0 {
-				t.Errorf("build 12 at k=0 has %d statuses", l.Len())
-			}
-			cfg := get(t, f, "config", v).(*Object)
-			k, _ := cfg.K()
-			if k != 5 {
-				t.Errorf("config k = %d", k)
-			}
-			for j := uint64(0); j <= k; j++ {
-				c, err := cfg.Version(j)
-				if err != nil {
-					t.Fatal(err)
-				}
-				l, _ := c.List("retries")
-				if l.Len() != j+1 {
-					t.Errorf("config version %d has %d retries", j, l.Len())
-				}
-			}
-			var seen []uint64
-			if err := l.Range(5, 40, func(m uint64, item any) error {
-				seen = append(seen, m)
-				if item.(*Object).Path() != fmt.Sprintf("builds.%d", m) {
-					t.Errorf("range item %d", m)
-				}
-				return nil
-			}); err != nil {
-				t.Fatal(err)
-			}
-			if len(seen) != 35 || seen[0] != 5 || seen[34] != 39 {
-				t.Errorf("range: %v", seen)
-			}
-			if err := Check(name, nil); err != nil {
-				t.Fatalf("check: %v", err)
+			compare(f, "reader")
+			n := 0
+			if err := f.Changes(10, 300, "builds", func(a Append) error { n++; return nil }); err != nil || n == 0 || n > 290 {
+				t.Errorf("changes: %d %v", n, err)
 			}
 		})
 	}
 }
 
-func TestDeltaIsSmaller(t *testing.T) {
-	size := map[Policy]int64{}
-	for _, policy := range []Policy{Reference, Delta} {
-		w, name := mustCreate(t, policy)
-		for i := 0; i < 2000; i++ {
-			mustAppend(t, w, "builds", build(i), i)
-			mustAppend(t, w, fmt.Sprintf("builds.%d.status", i), "ok", i)
+func TestRowsAndRemoval(t *testing.T) {
+	w := create(t, temp(t), ciSchema, 50)
+	for i := 0; i < 300; i++ {
+		app(t, w, "builds", build(i))
+	}
+	before := w.Latest()
+	gone := map[uint64]bool{}
+	for _, m := range []uint64{0, 1, 5, 17, 18, 19, 255, 256, 299} {
+		if _, err := w.Remove(fmt.Sprintf("builds.%d", m)); err != nil {
+			t.Fatal(err)
 		}
-		w.Close()
-		st, _ := os.Stat(name)
-		size[policy] = st.Size()
+		gone[m] = true
 	}
-	if size[Delta] >= size[Reference] {
-		t.Errorf("delta %d, reference %d", size[Delta], size[Reference])
+	l, err := w.Latest().List("builds")
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Logf("reference %d bytes, delta %d bytes", size[Reference], size[Delta])
+	if l.Len() != 291 || l.Count() != 300 || !l.Removed(17) || l.Removed(16) {
+		t.Fatalf("len %d, count %d", l.Len(), l.Count())
+	}
+	var live []uint64
+	for m := uint64(0); m < 300; m++ {
+		if !gone[m] {
+			live = append(live, m)
+		}
+	}
+	for row, m := range live {
+		if l.Number(uint64(row)) != m {
+			t.Fatalf("row %d is item %d, not %d", row, l.Number(uint64(row)), m)
+		}
+	}
+	for _, c := range [][2]uint64{{0, 291}, {3, 20}, {240, 260}, {290, 500}} {
+		var got []uint64
+		l.Range(c[0], c[1], func(m uint64, item any) error {
+			got = append(got, m)
+			if p := item.(*Object).Path(); p != fmt.Sprintf("builds.%d", m) {
+				t.Errorf("item %d has path %s", m, p)
+			}
+			return nil
+		})
+		if !reflect.DeepEqual(got, live[c[0]:min(c[1], 291)]) {
+			t.Errorf("rows %v: %v", c, got)
+		}
+	}
+	if s := text(t, w.Latest(), "builds.-1.user"); s != "u298" {
+		t.Errorf("last item: %s", s)
+	}
+	if o, err := w.Latest().Object("builds.17"); err != nil || !o.Removed() {
+		t.Errorf("a removed item: %v", err)
+	}
+	if l, _ := before.List("builds"); l.Len() != 300 {
+		t.Errorf("an old view changed: %d", l.Len())
+	}
+	if _, err := w.Remove("builds.17"); err == nil {
+		t.Error("removed twice")
+	}
+	if _, err := w.Restore("builds.16"); err == nil {
+		t.Error("restored an item that is there")
+	}
+	if _, err := w.Remove("builds.300"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("removed a missing item: %v", err)
+	}
+}
+
+func TestDefaults(t *testing.T) {
+	name := temp(t)
+	w := create(t, name, ciSchema, 1000)
+	v0 := w.Latest()
+	l, err := v0.Value("config.retries")
+	if n, nerr := l.Num(); err != nil || nerr != nil || !l.Default || n != 2 {
+		t.Fatalf("retries: %+v %v", l, err)
+	}
+	if s := text(t, v0, "config.motto"); s != "Build it.\nThen \"test\" it." {
+		t.Errorf("motto: %q", s)
+	}
+	app(t, w, "config.retries", 5)
+	app(t, w, "builds", map[string]any{"user": "x", "log": "", "host": map[string]any{"name": "h"}})
+	v := w.Latest()
+	if text(t, v, "config.retries") != "5" || text(t, v0, "config.retries") != "2" {
+		t.Error("a setting changed in an old view, or didn't in a new one")
+	}
+	o, _ := v.Object("builds.0")
+	vals, err := o.Values()
+	if want := map[string]string{"user": "x", "log": "", "host.name": "h", "host.os": "linux"}; err != nil || !reflect.DeepEqual(vals, want) {
+		t.Errorf("values: %v %v", vals, err)
+	}
+	if s := text(t, v, "builds.0.status"); s != "running" {
+		t.Errorf("status: %q", s)
+	}
+	w.Remove("config.retries.0")
+	if s := text(t, w.Latest(), "config.retries"); s != "2" {
+		t.Errorf("retries after undo: %q", s)
+	}
+}
+
+func TestSchemaChange(t *testing.T) {
+	name := temp(t)
+	w := create(t, name, ciSchema, 3)
+	for i := 0; i < 5; i++ {
+		app(t, w, "builds", build(i))
+	}
+	app(t, w, "builds.4.status", "ok")
+	w.Close()
+	bad := []string{
+		strings.Replace(ciSchema, "  log: text,\n", "", 1),
+		strings.Replace(ciSchema, "  user: str,", "  user: num,", 1),
+		strings.Replace(ciSchema, "ok, failed", "ok", 1),
+		strings.Replace(ciSchema, "  log: text,", "  log: text,\n  cost: num,", 1),
+	}
+	for _, s := range bad {
+		if _, err := OpenWriter(name, s, nil); !errors.As(err, new(*SchemaError)) {
+			t.Errorf("accepted a bad change: %v", err)
+		}
+	}
+	next := ciSchema
+	for _, c := range [][2]string{
+		{"  name: list(str) = \"ci\",", "  people: list(str),\n  name: list(str) = \"new\","},
+		{"  user: str,", "  tags: list(str),\n  cost: num = 7,\n  who: opt(str),\n  user: str,"},
+		{"retries: list(num) = 2", "retries: list(num) = 3"},
+		{"running, ok, failed)", "queued, running, ok, failed)"},
+	} {
+		if !strings.Contains(next, c[0]) {
+			t.Fatal(c[0])
+		}
+		next = strings.Replace(next, c[0], c[1], 1)
+	}
+	w = create(t, name, next, 3)
+	if s := text(t, w.Latest(), "config.retries"); s != "3" {
+		t.Errorf("the new default: %s", s)
+	}
+	old, err := w.At(3)
+	if err != nil || text(t, old, "config.retries") != "2" {
+		t.Errorf("the old default: %v", err)
+	}
+	v := w.Latest()
+	if text(t, v, "builds.1.cost") != "7" || text(t, v, "builds.1.who") != "" || text(t, v, "builds.1.user") != "u1" || text(t, v, "builds.4.status") != "ok" {
+		t.Error("old items under the new schema")
+	}
+	b := build(5)
+	b["cost"] = 9
+	w.AppendAt("builds", b, t0.Add(time.Hour))
+	w.AppendAt("builds.2.tags", "slow", t0) // the clock stepped back
+	w.AppendAt("people", "ann", t0)
+	w.AppendAt("builds.4.status", "queued", t0)
+	want := dumpOf(t, w.Latest())
+	w.Close()
+	if err := Check(name, nil); err != nil {
+		t.Fatal(err)
+	}
+	f, err := Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if got := dumpOf(t, f.Latest()); !reflect.DeepEqual(got, want) {
+		t.Errorf("reopened:\n got %v\nwant %v", got, want)
+	}
+	if a, _ := f.Record(f.Version()); !a.Time.Equal(t0.Add(time.Hour)) {
+		t.Errorf("time went back: %v", a.Time)
+	}
+	// Opening with the same schema writes nothing.
+	size := f.Size()
+	w = create(t, name, next, 3)
+	if w.Size() != size {
+		t.Error("the same schema was written again")
+	}
+}
+
+func TestFollow(t *testing.T) {
+	name := temp(t)
+	w := create(t, name, ciSchema, 10)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	r, err := Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	var wg sync.WaitGroup
+	for _, f := range []*File{w.File, r} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sub := f.Subscribe("builds.1", 0)
+			var got []string
+			for len(got) < 3 {
+				as, err := sub.Next(ctx)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				for _, a := range as {
+					got = append(got, a.Op.String()+" "+a.Path)
+				}
+			}
+			if want := []string{"added builds.1", "added builds.1.status.0", "removed builds.1"}; !reflect.DeepEqual(got, want) {
+				t.Errorf("followed %v", got)
+			}
+		}()
+	}
+	for i := 0; i < 30; i++ {
+		app(t, w, "builds", build(i))
+	}
+	app(t, w, "builds.1.status", "ok")
+	w.Remove("builds.1")
+	wg.Wait()
+	short, stop := context.WithTimeout(ctx, 10*time.Millisecond)
+	defer stop()
+	if _, err := w.Wait(short, w.Version()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("wait: %v", err)
+	}
+}
+
+// TestConcurrent reads while writing; run it with -race.
+func TestConcurrent(t *testing.T) {
+	w := create(t, temp(t), ciSchema, 20)
+	var wg sync.WaitGroup
+	for g := 0; g < 3; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for w.Version() < 300 {
+				v := w.Latest()
+				l, err := v.List("builds")
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if l.Count() > 0 {
+					if _, err := v.Text(fmt.Sprintf("builds.%d.log", l.Count()-1)); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+			}
+		}()
+	}
+	err := w.Bulk(func() error {
+		for i := 0; i < 150; i++ {
+			app(t, w, "builds", build(i))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 150; i++ {
+		app(t, w, fmt.Sprintf("builds.%d.status", i), "ok")
+	}
+	wg.Wait()
+}
+
+func TestSearch(t *testing.T) {
+	w := create(t, temp(t), ciSchema, 20)
+	for i := 0; i < 100; i++ {
+		app(t, w, "builds", build(i))
+		app(t, w, fmt.Sprintf("builds.%d.status", i), "ok")
+	}
+	find := func(q Query) (out []string) {
+		if err := w.Search(context.Background(), q, func(h Hit) bool {
+			out = append(out, fmt.Sprintf("%s+%d", h.Leaf, h.Offset))
+			return len(out) < 5
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if got := find(Query{Text: "BUILD 9", Fold: true}); !reflect.DeepEqual(got, []string{"builds.99.log+19", "builds.98.log+19", "builds.97.log+19", "builds.96.log+19", "builds.95.log+19"}) {
+		t.Errorf("found %v", got)
+	}
+	if got := find(Query{Text: "build 9", Under: "builds.9"}); !reflect.DeepEqual(got, []string{"builds.9.log+19"}) {
+		t.Errorf("found %v", got)
+	}
+	if got := find(Query{Text: "build 9", Before: 100}); !reflect.DeepEqual(got, []string{"builds.9.log+19"}) {
+		t.Errorf("found %v", got)
+	}
+	if got := find(Query{Text: "user: "}); got != nil {
+		t.Errorf("found the framing: %v", got)
+	}
 }
 
 func TestTornTail(t *testing.T) {
-	w, name := mustCreate(t, Reference)
-	for i := 0; i < 20; i++ {
-		mustAppend(t, w, "builds", build(i), i)
+	name := temp(t)
+	w := create(t, name, ciSchema, 4)
+	for i := 0; i < 10; i++ {
+		app(t, w, "builds", build(i))
 	}
 	w.Close()
-	good, _ := os.ReadFile(name)
-	for _, tail := range []string{"user: x\n", "==[ builds.20 22 20261113T090000.000Z ]==BAB\n", "--[ log ]--\nbody\n==[ x"} {
-		os.WriteFile(name, append(append([]byte(nil), good...), tail...), 0o644)
+	whole, _ := os.ReadFile(name)
+	for cut := len(whole); cut > len(whole)-700; cut -= 13 {
+		os.WriteFile(name, whole[:cut], 0o644)
 		f, err := Open(name)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("cut at %d: %v", cut, err)
 		}
-		if f.Version() != 21 || f.Size() != int64(len(good)) {
-			t.Errorf("tail %q: version %d size %d", tail, f.Version(), f.Size())
-		}
+		v := f.Version()
 		f.Close()
-		w, err := OpenWriter(name, nil)
-		if err != nil {
-			t.Fatal(err)
+		w := create(t, name, "", 4)
+		if w.Version() != v {
+			t.Fatalf("cut at %d: the writer sees %d, the reader %d", cut, w.Version(), v)
 		}
-		mustAppend(t, w, "builds", build(99), 30)
+		app(t, w, "builds", build(int(v)))
 		w.Close()
 		if err := Check(name, nil); err != nil {
-			t.Errorf("tail %q: check: %v", tail, err)
+			t.Fatalf("cut at %d: %v", cut, err)
 		}
+	}
+	// A damaged record before the end is no torn append: nothing is cut off.
+	broken := []byte(strings.Replace(string(whole), "user: u7\n", "user= u7\n", 1))
+	os.WriteFile(name, broken, 0o644)
+	if w, err := OpenWriter(name, "", nil); err == nil {
+		w.Close()
+	}
+	if b, _ := os.ReadFile(name); len(b) != len(broken) {
+		t.Errorf("the writer cut a damaged file from %d bytes to %d", len(broken), len(b))
+	}
+	// A crash while the file is being created.
+	for _, cut := range []int{0, 5, 9, 60} {
+		os.WriteFile(name, whole[:cut], 0o644)
+		w := create(t, name, ciSchema, 4)
+		app(t, w, "builds", build(0))
+		w.Close()
+	}
+	os.WriteFile(name, []byte("something else\n"), 0o644)
+	if _, err := OpenWriter(name, ciSchema, nil); err == nil {
+		t.Error("overwrote a file that isn't trak")
 	}
 }
 
-func TestValueErrors(t *testing.T) {
-	w, _ := mustCreate(t, Reference)
-	mustAppend(t, w, "builds", build(0), 1)
-	bad := []struct {
+func TestWriterErrors(t *testing.T) {
+	name := temp(t)
+	w := create(t, name, ciSchema, 1000)
+	app(t, w, "builds", build(0))
+	with := func(k string, v any) map[string]any {
+		b := build(1)
+		b[k] = v
+		return b
+	}
+	for _, c := range []struct {
 		list string
 		v    any
-		want string
+		msg  string
 	}{
-		{"builds", map[string]any{"user": "x"}, "log is missing"},
-		{"builds", map[string]any{"user": "x", "log": "", "host": map[string]any{"name": "h", "cores": "1.5.2"}}, "not a num"},
-		{"builds.0.status", "maybe", "not one of"},
-		{"builds", map[string]any{"user": "x", "log": "", "host": map[string]any{"name": "h"}, "parent": "builds.7"}, "item 7"},
-		{"builds", map[string]any{"user": "x", "log": "", "host": map[string]any{"name": "h"}, "nope": 1}, "no field nope"},
-		{"builds.3.status", "ok", "no item 3"},
-		{"name", "x", "holds no event lists"},
-		{"builds", map[string]any{"user": "x", "log": "", "host": map[string]any{"name": "h"}, "status": "ok"}, "append its items separately"},
-	}
-	for _, c := range bad {
-		_, err := w.Append(c.list, c.v, at(5))
-		if err == nil || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("%s %v: %v, want %q", c.list, c.v, err, c.want)
+		{"nope", "x", "not a list"},
+		{"builds.0", "x", "not a list"},
+		{"builds.5.status", "ok", "no item 5"},
+		{"builds.0.status", "great", "not one of"},
+		{"config.retries", "x", "not a num"},
+		{"builds", with("parent", "builds.9"), "item 9"},
+		{"builds", with("parent", "a b"), "bad path"},
+		{"builds", with("status", "ok"), "is a list"},
+		{"builds", with("colour", "red"), "no field colour"},
+		{"builds", with("user", nil), "user is missing"},
+		{"builds", with("user", 5), "not a number"},
+		{"builds", "x", "map[string]any"},
+	} {
+		if _, err := w.Append(c.list, c.v); err == nil || !strings.Contains(err.Error(), c.msg) {
+			t.Errorf("append %s %v: %v, want %q", c.list, c.v, err, c.msg)
 		}
 	}
-	if _, err := w.Append("builds.0.status", "ok", t0.Add(-time.Hour)); err == nil {
-		t.Error("an earlier timestamp was accepted")
+	if w.Version() != 1 {
+		t.Errorf("a refused append was written")
 	}
-	a := mustAppend(t, w, "builds", map[string]any{"user": "x", "log": "", "host": map[string]any{"name": "h"}, "parent": "builds.0"}, 6)
-	if a.Version != 3 || a.Path != "builds.1" {
-		t.Errorf("append = %+v", a)
+	if _, err := OpenWriter(name, "", nil); !errors.Is(err, ErrLocked) {
+		t.Errorf("second writer: %v", err)
 	}
-	var ve *ValueError
-	if _, err := w.Append("builds", nil, at(7)); !errors.As(err, &ve) {
-		t.Errorf("nil item: %v", err)
+	w.Close()
+	if _, err := w.Append("name", "x"); !errors.Is(err, ErrClosed) {
+		t.Errorf("append after close: %v", err)
 	}
 }
 
-func TestVersionAtTime(t *testing.T) {
-	w, _ := mustCreate(t, Reference)
-	for i := 0; i < 100; i++ {
-		mustAppend(t, w, "builds", build(i), i/3*10)
-	}
-	f := w.File()
-	for i := 0; i < 100; i++ {
-		want := uint64(i/3*3) + 2 // the first append at that second
-		if i < 3 {
-			want = 1 // the root shares the first second
+func TestSchemaErrors(t *testing.T) {
+	for src, msg := range map[string]string{
+		"root r { a: list(strr) }":                         "unknown type strr",
+		"root r { a: list(str), a: list(num) }":            "defined twice",
+		"root r { a: str }":                                "holds only lists",
+		"root r { a: event str }":                          "expected , or }",
+		"root r { a: list(list(str)) }":                    "list can't hold list",
+		"root r { a: list(opt(str)) }":                     "list can't hold opt",
+		"root r { a: list(num) = x }":                      "not a default",
+		"root r { a: list(enum(a, b)) = c }":               "not a default",
+		"root r { a: list(path) = \"x\" }":                 "can't have a default",
+		"root r { a: list({ b: opt(str) = \"x\" }) }":      "can't be both",
+		"root r { a: list(str) = \"x }":                    "no closing quote",
+		"root r { a: list({ b: opt({ c: list(str) }) }) }": "can't contain lists",
+		"object o { x: list(o) }\nroot r { o: list(o) }":   "contains itself",
+		"object o { x: num }":                              "no root",
+		"root r { a: list str }":                           "expected \"(\"",
+	} {
+		_, err := ParseSchema(src)
+		if err == nil || !strings.Contains(err.Error(), msg) {
+			t.Errorf("%s: %v, want %q", src, err, msg)
 		}
-		got, err := f.VersionAt(at(i / 3 * 10))
-		if err != nil || got != want {
-			t.Fatalf("time of %d: %d %v, want %d", i, got, err, want)
-		}
 	}
-	if v, _ := f.VersionAt(at(10000)); v != 0 {
-		t.Errorf("after the end: %d", v)
-	}
-	if v, _ := f.VersionAt(t0.Add(-time.Hour)); v != 1 {
-		t.Errorf("before the start: %d", v)
-	}
-}
-
-func TestSchemaDescriptions(t *testing.T) {
-	s, err := ParseSchema("# A test file.\n# Two lines.\n\n# The root.\nroot r {\n  a: str, # an a\n}\n")
+	s, err := ParseSchema("root r {\n a: list(str) = " + Quote("say \"hi\"\n\\o/") + ", # desc\n}\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.Desc != "A test file. Two lines." || s.Root.Desc != "The root." || s.Root.Field("a").Desc != "an a" {
-		t.Fatalf("got %q, %q, %q", s.Desc, s.Root.Desc, s.Root.Field("a").Desc)
-	}
-	s, err = ParseSchema("# The root.\nroot r { a: str }\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s.Desc != "" || s.Root.Desc != "The root." {
-		t.Fatalf("no blank line: got %q, %q", s.Desc, s.Root.Desc)
+	if f := s.Field("a"); f.Default != "say \"hi\"\n\\o/" || f.Desc != "desc" || f.TypeString() != "list(str)" {
+		t.Errorf("%+v", f)
 	}
 }
