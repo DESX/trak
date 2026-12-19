@@ -50,6 +50,7 @@ type state struct {
 	recent  []Append
 	tail    map[string]*tailList
 	removed map[string]*removals // per list, kept between lookups
+	before  map[string][]uint64  // per list, the items removed in the index
 }
 
 // tailList is what happened to one list after the index.
@@ -65,7 +66,7 @@ type removals struct {
 }
 
 func newState(tree *index, size int64) *state {
-	return &state{tree: tree, size: size, tail: map[string]*tailList{}, removed: map[string]*removals{}}
+	return &state{tree: tree, size: size, tail: map[string]*tailList{}, removed: map[string]*removals{}, before: map[string][]uint64{}}
 }
 
 func (st *state) version() uint64 {
@@ -585,12 +586,24 @@ func (f *File) findList(st *state, list string) (slotEnt, error) {
 
 // isRemoved reports whether item m of a list is removed now. Callers hold mu.
 func (f *File) isRemoved(st *state, list string, tl *tailList, m uint64) (bool, error) {
-	e, err := f.findList(st, list)
-	if err != nil {
-		return false, err
+	before, ok := st.before[list]
+	if !ok {
+		e, err := f.findList(st, list)
+		if err != nil {
+			return false, err
+		}
+		if before, err = f.removedItems(st, list, e.marks, nil, st.size); err != nil {
+			return false, err
+		}
+		st.before[list] = before
 	}
-	items, err := f.removedItems(st, list, e.marks, tl.marks, st.size)
-	return contains(items, m), err
+	gone := contains(before, m)
+	for _, k := range tl.marks {
+		if k.m == m {
+			gone = !gone
+		}
+	}
+	return gone, nil
 }
 
 // removedItems returns the numbers of the items removed as of pos, sorted.

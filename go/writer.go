@@ -195,7 +195,10 @@ func (w *Writer) write(b []byte) error {
 		return err
 	}
 	if w.opt.Sync && !w.bulk {
-		return w.out.fh.Sync()
+		if err := w.out.fh.Sync(); err != nil {
+			w.fail(err) // the bytes may or may not be there: nothing can follow them
+			return err
+		}
 	}
 	return nil
 }
@@ -207,7 +210,11 @@ func (w *Writer) Close() error {
 	if err := w.File.Close(); err != nil {
 		return err
 	}
-	return w.out.fh.Close()
+	err := w.out.flush() // closed in the middle of a Bulk
+	if cerr := w.out.fh.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 // Append adds an item to a list, such as "sessions.12.turns". An object is a
@@ -347,8 +354,11 @@ func (w *Writer) commit(st *state, list string, m uint64, op Op, t time.Time) (A
 		base = st.tree.End
 	}
 	if len(st.recent) >= w.indexEvery || w.out.size-base >= indexBytes {
-		// The append is safe already. If this fails, the next append tries again.
-		w.writeIndex(st)
+		// The append is safe already. If this fails, the next append tries again,
+		// unless a Bulk is holding a part of the line.
+		if err := w.writeIndex(st); err != nil && w.bulk {
+			w.fail(err)
+		}
 	}
 	return r.Append, nil
 }

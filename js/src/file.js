@@ -287,7 +287,8 @@ export class TrakFile {
     const before = this.version;
     const size = await this.blocks.source.refresh();
     if (size === this.blocks.size) return false;
-    this.blocks.invalidateFrom(Math.min(size, this.blocks.size) - 1);
+    // Bytes after the last record may have been cut off and written over.
+    this.blocks.invalidateFrom(Math.min(size, this.size));
     this.blocks.size = size;
     await this.advance(size);
     return this.version !== before;

@@ -541,6 +541,32 @@ func TestTornTail(t *testing.T) {
 	}
 }
 
+func TestBulkRemoval(t *testing.T) {
+	name := temp(t)
+	w := create(t, name, ciSchema, indexAppends)
+	err := w.Bulk(func() error {
+		for i := 0; i < 20000; i++ {
+			a := app(t, w, "config.retries", i)
+			if _, err := w.Remove(a.Path); err != nil {
+				return err
+			}
+		}
+		return w.Close() // what is held must reach the file
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	l, err := f.Latest().List("config.retries")
+	if err != nil || l.Len() != 0 || l.Count() != 20000 {
+		t.Fatalf("%d of %d, %v", l.Len(), l.Count(), err)
+	}
+}
+
 func TestWriterErrors(t *testing.T) {
 	name := temp(t)
 	w := create(t, name, ciSchema, 1000)
