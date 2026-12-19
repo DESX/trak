@@ -25,7 +25,7 @@ Written before any code changed, against branch `trak-1.2` at `a484a86`. "Eviden
 
 ## What Bittle needs
 
-Taken from sections 3, 4, 7 and 9 of the plan, and from Sophie's `docs/BITTLE.md`.
+Taken from sections 3, 4, 7 and 9 of the plan, and from Sophie's `docs/INTERFACE.md`.
 
 | Need | 1.2 | Evidence |
 |---|---|---|
