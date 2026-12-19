@@ -1,0 +1,294 @@
+# trak: the interface
+
+What Bittle codes against. The type syntax comes first because Joel reviews it.
+
+## 1. Type syntax — FOR REVIEW
+
+The schema is a tree. Braces hold fields. Everything else is a word, or a word with its arguments in parentheses. There is nothing else to learn.
+
+| Type | Means |
+|---|---|
+| `str` | One line of text |
+| `text` | Long text, written as a block |
+| `num` | A number |
+| `path` | A link to another value in the file |
+| `enum(a, b)` | One of these words |
+| `list(T)` | Any number of T, with their whole history |
+| `opt(T)` | T, or nothing |
+| `name` | An object type defined elsewhere in the schema |
+| `{ … }` | An object written in place |
+| `… = value` | The default, after a type |
+
+```
+# The engine's state.
+root engine {
+  defaults: settings,
+  sessions: list(session),
+}
+
+# Used for the global defaults and for each session.
+object settings {
+  model: list(str) = "model-a",
+  approve: list(enum(on, off)) = off,    # ask before each script
+  watchdog: {                            # seconds
+    w1: list(num) = 10,
+    w2: list(num) = 30,
+  },
+  prompt: list(text) = "You reply with bash.
+Nothing else.",
+}
+
+object session {
+  parent: opt(path),
+  name: list(str) = "untitled",
+  settings: settings,
+  turns: list(turn),
+}
+
+object turn {
+  kind: enum(user, auto, watchdog, timeout, resume),
+  prompt: text,
+  reply: text,
+  exit: list({ code: opt(num), output: text }),
+}
+```
+
+**`list` is the one annotation for history.** A setting and a log are the same thing to trak: `model: list(str)` is a setting, because you read its latest item; `turns: list(turn)` is a log, because you read them all. Anything that changes over time is a list. A plain field is set when its object is written and never changes.
+
+**Defaults.**
+
+- On a list of values: what the list reads as while it has no items. So a fresh file is usable.
+- On a plain value: what it is when the writer leaves it out.
+- A string is in double quotes and may span lines; `\"`, `\\`, `\n` and `\t` are the escapes. `trak.Quote` writes one.
+
+**Grammar.**
+
+```
+schema  = { ("root" | "object") name "{" { field "," } "}" }
+field   = name ":" type [ "=" default ]
+type    = "str" | "text" | "num" | "path" | name | "{" { field "," } "}"
+        | "enum" "(" name { "," name } ")" | "list" "(" type ")" | "opt" "(" type ")"
+default = string | number | name
+```
+
+`#` starts a comment, and a comment beside a field or a type describes it in every UI. A list can't hold a list directly, or an `opt`. The root holds only lists, or objects of lists: everything in it changes over time.
+
+Questions for Joel:
+
+1. `list(str)` for a setting: right, or would another word (`hist`, `track`) read better for both uses?
+2. `text` and `str`: two words, or one?
+3. `opt(T)`, or keep the shorter `T?`? The parentheses are for consistency.
+
+## 2. Go API
+
+```go
+import trak "github.com/desx/trak/go"
+```
+
+Standard library only. Everything below is safe for use by many goroutines at once.
+
+### Open
+
+```go
+// OpenWriter opens the file for writing, and creates it if it doesn't exist. If
+// schema differs from the file's, the new one takes effect from here on (below).
+// An empty schema keeps the file's.
+func OpenWriter(name, schema string, opt *Options) (*Writer, error)
+
+type Options struct {
+	Now  func() time.Time // the clock; time.Now if nil
+	Sync bool             // fsync every append
+}
+
+// Open opens the file for reading only, in any process, while another writes.
+func Open(name string) (*File, error)
+```
+
+One writer at a time: a second one gets `trak.ErrLocked`. A `Writer` is also a `File`, so the engine opens the file once and reads and writes through it.
+
+**Changing the schema.** A new release passes its new schema to `OpenWriter`. It may add types, fields, lists and enum words, and change defaults and comments. A new plain field needs `opt` or a default, so that old items can be read. Anything else (removing or retyping a field) is a `*SchemaError`, and the file is untouched.
+
+### Write
+
+```go
+func (w *Writer) Append(list string, value any) (Append, error)
+func (w *Writer) AppendAt(list string, value any, t time.Time) (Append, error)
+func (w *Writer) Remove(item string) (Append, error)
+func (w *Writer) Restore(item string) (Append, error)
+func (w *Writer) Bulk(fn func() error) error
+func (w *Writer) Close() error
+
+type Append struct {
+	Version uint64 // 1 for the file's first event, then +1 each
+	Path    string // the item: "sessions.12.turns.40"
+	Op      Op     // trak.Added, trak.Removed or trak.Restored
+	Time    time.Time
+	Start, Footer, End int64 // where it is in the file
+}
+```
+
+```go
+a, _ := w.Append("sessions", map[string]any{})                    // a.Path == "sessions.12"
+w.Append(a.Path+".name", "Fix the build")
+w.Append(a.Path+".turns", map[string]any{"kind": "user", "prompt": p, "reply": r})
+w.Append("defaults.watchdog.w1", 15)                              // a setting changed
+w.Remove("sessions.12")                                           // hidden now, still in the past
+w.Restore("sessions.12")
+```
+
+- An object is a `map[string]any`, nested maps for nested objects. Text is a `string` or `[]byte`, a `num` any Go number or a string. Leave out what is optional or has a default. Append lists inside a new item separately.
+- Item numbers never change or get reused, so a path is an address for good. A removed item can still be read by its path and appended to.
+- If the clock steps back, the event gets the time of the one before it.
+- `Bulk` runs fn with writes held in memory and written in large pieces, for generators. Nothing is on disk for certain until it returns.
+
+### Read: a view
+
+A `View` is the whole state at one moment. It never changes, costs almost nothing to make, and everything is read through it, so the live UI and the time warp are the same code with a different view.
+
+```go
+func (f *File) Latest() *View
+func (f *File) AsOf(t time.Time) (*View, error) // after the last event at or before t
+func (f *File) At(version uint64) (*View, error) // 0 is the empty file
+
+func (v *View) Version() uint64
+func (v *View) Time() time.Time                 // of its last event
+func (v *View) Get(path string) (any, error)    // *Object, *List or Leaf; "" is the root
+func (v *View) Object(path string) (*Object, error)
+func (v *View) List(path string) (*List, error)
+func (v *View) Value(path string) (Leaf, error) // a value, or a list's current value
+func (v *View) Text(path string) (string, error) // the same, as a string
+```
+
+`Value("defaults.model")` is the setting's latest value, or its default, with `Leaf.Default` set. Removing a setting's last value undoes the change. In paths, `-1` is the latest item that isn't removed: `sessions.-1.turns.-1.reply`.
+
+```go
+func (o *Object) Path() string
+func (o *Object) Type() *Type
+func (o *Object) Get(path string) (any, error)   // and Object, List, Value, Text, as on View
+func (o *Object) Leaves() ([]Leaf, error)        // its plain values, nested ones included
+func (o *Object) Values() (map[string]string, error) // the same, read at once: "exit.code" → "0"
+func (o *Object) Created() (Append, error)       // when it was written
+func (o *Object) Removed() bool
+
+func (l *List) Path() string
+func (l *List) Field() *Field
+func (l *List) Len() uint64      // items now: not the removed ones
+func (l *List) Count() uint64    // items ever: the next item's number
+func (l *List) Range(lo, hi uint64, fn func(m uint64, item any) error) error // rows lo ≤ i < hi of Len; m is the item's number
+func (l *List) RangeAll(lo, hi uint64, fn func(m uint64, item any) error) error // by number, removed ones included
+func (l *List) Number(row uint64) uint64         // a row's item number
+func (l *List) Item(m int64) (any, error)        // by number; negative counts back from the last row
+func (l *List) Removed(m uint64) bool
+
+type Leaf struct {
+	Field   *Field
+	Path    string
+	Present bool  // false: an opt that was left out
+	Default bool  // the value is the schema's default
+	Len     int64 // in bytes
+}
+func (l Leaf) String() string
+func (l Leaf) Bytes() ([]byte, error)
+func (l Leaf) Head(n int) ([]byte, error)  // at most the first n bytes
+func (l Leaf) Num() (float64, error)
+func (l Leaf) Created() (Append, error)    // the event that wrote it
+```
+
+A table is `Len` for the scrollbar and `Range(top, top+rows, …)` for what shows. Any page of any list costs a handful of small reads.
+
+### Follow
+
+```go
+// Subscribe follows everything under a path ("" for all) after a version.
+func (f *File) Subscribe(under string, after uint64) *Subscription
+func (s *Subscription) Next(ctx context.Context) ([]Append, error) // blocks; never empty, never misses
+
+func (f *File) Wait(ctx context.Context, after uint64) (uint64, error) // until Version() > after
+func (f *File) Changes(after, upTo uint64, under string, fn func(Append) error) error
+func (f *File) Record(version uint64) (Append, error)
+func (f *File) Version() uint64
+func (f *File) Refresh() (bool, error) // a reader in another process; Wait and Next do it themselves
+```
+
+A subscription is a position in the log, not a queue. A slow reader holds nothing up and loses nothing: its next `Next` returns everything since the last one. In the writer's process it wakes at once; in another process within a quarter of a second.
+
+### Search
+
+```go
+func (f *File) Search(ctx context.Context, q Query, fn func(Hit) bool) error // newest first; return false to stop
+
+type Query struct {
+	Text   string
+	Fold   bool   // ignore case
+	Under  string // only under this path
+	Before uint64 // only versions before this one, to continue; 0 for all
+}
+type Hit struct {
+	Append
+	Leaf    string // the value's path
+	Offset  int64  // of the first match in it
+	Context string // the text around the match, about 160 bytes
+}
+```
+
+### Schema
+
+`File.Schema()` gives the parsed tree for schema-driven editors: `Schema.Root`, `Type.Fields`, and per `Field` its `Name`, `Desc`, `Kind`, `Words`, `Optional`, `Default`, `Type` and `Item`. `Schema.Field("sessions.*.name")` finds one by path; item numbers and `*` are both accepted.
+
+### Errors
+
+`trak.ErrNotFound`, `trak.ErrLocked`, `trak.ErrClosed`, `*trak.ValueError` (a value that doesn't fit the schema), `*trak.SchemaError`, `*trak.FormatError`. Use `errors.Is` and `errors.As`.
+
+## 3. Proposal: a smaller header
+
+**The file header** becomes the magic line. The schema text follows it directly, and its length comes after it:
+
+```
+trak 2.0
+# The engine's state.
+root engine {
+…
+}
+##[ schema ]##tLA
+```
+
+**Each event's line** keeps what a person reads, and only the lengths of its values:
+
+```
+1.2   ==[ sessions.53.state.0 2683 20260302T143238.352Z ]==OwdQAGBbwomWBIcCACBdfZCIADBtPDbWBEAEDibKEbbmYEbbmYBibKEEBAFABAG
+2.0   ==[ sessions.53.state.0 2683 20260302T143238.352Z ]==OI
+```
+
+What goes: the version jump, the extension count, and the copied path of tree nodes.
+
+## 4. Proposal: fast go-back
+
+**The idea.** Items never move or change. So the state at a past moment is the current state with everything after that moment left out. There is no need to store old versions of the tree at all: one index that says where each item is answers every moment, by comparing positions.
+
+**The index** is one line, written now and then: after 1000 events or 1 MiB, whichever comes first.
+
+```
+##[ index 4000 20260302T151500.120Z ]##<letters>
+```
+
+- It holds only what changed since the index line before it, and points back at the rest.
+- It is redundant. Every byte of it follows from the events, `trak check` recomputes each line and compares, and a file without any is still valid.
+- It says its version and time, so finding a moment is a short walk over index lines.
+
+**What things cost.**
+
+| Operation | Work |
+|---|---|
+| Open the file | Read back from the end to the last index line: 1 MiB at most |
+| Any row of a list of a million | 5 index nodes, then the row |
+| State at a past time | About 2 log₂ of the number of index lines, then at most one stretch between two of them |
+
+**Bytes per thousand events.**
+
+| | Path data, 1.2 | Index, 2.0 |
+|---|---:|---:|
+| Estimate, a few sessions active | 180,000–510,000 | about 10,000 |
+
+## 5. Older files
+
+2.0 is a new format. `trak convert OLD.trak NEW.trak` rewrites a 1.2 file, schema included, keeping paths and times. 1.2 readers refuse 2.0 files, and the other way round.
