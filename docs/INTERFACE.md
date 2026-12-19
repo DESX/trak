@@ -207,6 +207,7 @@ func (f *File) Wait(ctx context.Context, after uint64) (uint64, error) // until 
 func (f *File) Changes(after, upTo uint64, under string, fn func(Append) error) error
 func (f *File) Record(version uint64) (Append, error)
 func (f *File) Version() uint64
+func (f *File) Size() int64    // the end of the last event
 func (f *File) Refresh() (bool, error) // a reader in another process; Wait and Next do it themselves
 ```
 
@@ -239,7 +240,7 @@ type Hit struct {
 
 `trak.ErrNotFound`, `trak.ErrLocked`, `trak.ErrClosed`, `*trak.ValueError` (a value that doesn't fit the schema), `*trak.SchemaError`, `*trak.FormatError`. Use `errors.Is` and `errors.As`.
 
-## 3. Proposal: a smaller header
+## 3. The smaller header
 
 **The file header** becomes the magic line. The schema text follows it directly, and its length comes after it:
 
@@ -261,7 +262,7 @@ root engine {
 
 What goes: the version jump, the extension count, and the copied path of tree nodes.
 
-## 4. Proposal: fast go-back
+## 4. Fast go-back
 
 **The idea.** Items never move or change. So the state at a past moment is the current state with everything after that moment left out. There is no need to store old versions of the tree at all: one index that says where each item is answers every moment, by comparing positions.
 
@@ -283,11 +284,13 @@ What goes: the version jump, the extension count, and the copied path of tree no
 | Any row of a list of a million | 5 index nodes, then the row |
 | State at a past time | About 2 log₂ of the number of index lines, then at most one stretch between two of them |
 
-**Bytes per thousand events.**
+**Bytes per thousand events,** measured on generated logs. In 1.2, most of each event line was the copied path.
 
-| | Path data, 1.2 | Index, 2.0 |
+| | Event lines | Index |
 |---|---:|---:|
-| Estimate, a few sessions active | 180,000–510,000 | about 10,000 |
+| 1.2, 5 MB and 5 GB logs | 180,000–510,000 | |
+| 2.0, 5 MB log | 68,000 | 7,900 |
+| 2.0, 40 MB log | 70,600 | 10,600 |
 
 ## 5. Older files
 

@@ -1,5 +1,7 @@
 # Benchmarks
 
+> These figures are for **trak 1.2**, with its two writer policies. trak 2.0 has neither the policies nor the tree nodes they laid out, and hasn't been measured at this size. On a generated 40 MB log, 2.0 writes 71 bytes a footer and 10,565 bytes of index per thousand appends (`trak stat`).
+
 The writer policies compared on Sophie logs, and the viewer timed against its targets on them.
 
 Both files come from `sophie-gen --size 5GB --seed 1`, one per policy. They hold the same content:

@@ -1,6 +1,74 @@
 # Decisions
 
-Where the trak 1.2 spec was ambiguous or wrong, what was decided, and choices the spec leaves to the reference implementations. The spec handed over on 2026-11-12 was the starting point; SPEC.md now says what these entries decided.
+What was chosen, and why, where the plan or the spec left it open. The entries for 2.0 come first. Those for 1.2 follow, for the record: where the two disagree, 2.0 holds.
+
+# trak 2.0
+
+Started from [ASSESSMENT.md](ASSESSMENT.md): what 1.2 lacked for Bittle and Sophie.
+
+## Format
+
+**E1. A major version.** 1.2 readers read any newer 1.x by 1.2's rules, so a 1.3 would have been misread, not refused. The format is 2.0, and 1.2 files go through `trak convert`. Reading both would have kept the whole 1.2 reader alive in Go and JS for files that are converted once. The library keeps its own version number: a Go module tagged v2 would need a new import path.
+
+**E2. One index instead of a tree copy per event.** 1.2 wrote a new copy of every tree node on the path with each event, so that each version had its own tree. But items never move or change, so a past state is the newest one without what came later. One index, written now and then, with a position per item, answers for every moment. That replaces 180 to 510 bytes per event with about 10.
+
+Considered and left out: an index only at the end of the file (it would have to be rewritten), an index held only in memory (opening would read the whole file), and full snapshots (they grow with the file).
+
+**E3. The index is redundant, and its bytes are fixed.** `check` recomputes each line and compares. A second writer can be checked the same way. A file without index lines is valid, only slower to open.
+
+**E4. An index line after 1000 appends or 1 MiB.** Opening reads back to the last one, so this bounds the work of opening, and of finding a version or a time. A smaller number costs more bytes and saves little.
+
+**E5. No version count per object.** 1.2 objects had their own version numbers, for stepping through one object's history. They cost about a third of every footer. `Changes(after, upTo, path)` and the viewer's ◂ ▸ find the same versions by reading event lines.
+
+**E6. The schema's length comes after it,** as every body's does. So the file opens with the schema as a person would write it, and a later schema is one more record.
+
+**E7. A schema can change, by addition only.** 1.2 fixed it for good, and one global file can't live with that. Old items are never rewritten, so a new field needs `opt` or a default. Fields can't be renamed or dropped. To retire a field, say so in its comment.
+
+**E8. Defaults of past moments.** A setting nobody had changed reads, as of last month, as the default of last month's schema. A setting newer than that moment reads as its present default, since there is nothing else to say.
+
+**E9. Removal is a mark on an item, and can be undone.** Bittle and Sophie hide sessions and unhide them, so there is a restoration too. Numbers don't shift, since paths are addresses. A removed item can still be read and added to: a hidden session's script may finish.
+
+**E10. Removing a setting's last value undoes the change.** It follows from the rule that the current value is the last item that isn't removed.
+
+**E11. The root holds only lists.** A plain value there would need an event of its own to write it, which 1.2 had as a special first append. A default on a list does the job.
+
+**E12. A clock that steps back** gives the event the last event's time, rather than an error. An engine must not stop because the machine's clock was corrected.
+
+**E13. Opt and defaults share one number:** 0 for absent, else the length + 1. 1.2 wrote a flag and then a length.
+
+**E14. No reserved extension fields.** 1.2 had a count of extra numbers in each footer, always 0. A change that needs room can change the minor version.
+
+## Type syntax (for Joel's review, INTERFACE.md §1)
+
+**E15. `list(T)` for everything with a history.** A setting and a log differ only in how they are read. Two words would have to be explained, and one schema could choose wrong.
+
+**E16. `text` beside `str`.** They hold the same thing and differ in how they look in the file. A field can change from one to the other.
+
+## Library
+
+**E17. `OpenWriter` creates, opens and upgrades.** An application passes the schema it was built with, every time. An empty schema keeps the file's.
+
+**E18. A subscription is a place in the log, not a queue.** A slow reader can't hold the writer up or miss an event, and there is nothing to size.
+
+**E19. Readers in another process look four times a second.** File notifications differ per system and need dependencies. The writer's own process is woken at once.
+
+**E20. Search ignores case for A to Z only.** Full Unicode folding changes the lengths of text, and then the offsets would be wrong.
+
+**E21. A writer refuses a damaged file.** A partial append at the end is cut off. A whole record that doesn't fit is damage, and cutting there would throw away everything after it.
+
+**E22. `Bulk` writes 1 MiB at a time,** and wakes subscribers when it ends. It isn't a transaction: if fn fails, what it appended stays.
+
+## Viewer
+
+**E23. `tree:PATH@v` counts the file's versions,** for every object, since objects have none of their own now. ◂ and ▸ go to the nearest version that changed something in it.
+
+**E24. Tables keep removed rows,** struck out, and number rows by item. The viewer is for looking at the file, and a row's number is then its address. Trees show the state at their moment, so they leave removed items out, and say how many.
+
+**E25. No search box yet.** `trak search` covers it, and Bittle has its own widgets.
+
+# trak 1.2
+
+The spec handed over on 2026-11-12 was the starting point of 1.2.
 
 **Design changes** are marked: they change what the format can do, not only how it's written down.
 

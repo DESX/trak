@@ -5,7 +5,7 @@ import (
 	"math/bits"
 )
 
-// Jump returns J(n) from SPEC §7 in O(log n). n − J(n) is the smallest term of
+// Jump returns J(n) from SPEC §5 in O(log n). n − J(n) is the smallest term of
 // the greedy skew-binary decomposition of n into numbers of the form 2^k − 1.
 func Jump(n uint64) uint64 {
 	if n == 0 {

@@ -312,6 +312,7 @@ func TestSchemaChange(t *testing.T) {
 		app(t, w, "builds", build(i))
 	}
 	app(t, w, "builds.4.status", "ok")
+	app(t, w, "builds", map[string]any{"user": "x", "log": "", "host": map[string]any{"name": "h"}})
 	w.Close()
 	bad := []string{
 		strings.Replace(ciSchema, "  log: text,\n", "", 1),
@@ -329,6 +330,7 @@ func TestSchemaChange(t *testing.T) {
 		{"  name: list(str) = \"ci\",", "  people: list(str),\n  name: list(str) = \"new\","},
 		{"  user: str,", "  tags: list(str),\n  cost: num = 7,\n  who: opt(str),\n  user: str,"},
 		{"retries: list(num) = 2", "retries: list(num) = 3"},
+		{"cores: opt(num)", "cores: num = 8"},
 		{"running, ok, failed)", "queued, running, ok, failed)"},
 	} {
 		if !strings.Contains(next, c[0]) {
@@ -345,7 +347,7 @@ func TestSchemaChange(t *testing.T) {
 		t.Errorf("the old default: %v", err)
 	}
 	v := w.Latest()
-	if text(t, v, "builds.1.cost") != "7" || text(t, v, "builds.1.who") != "" || text(t, v, "builds.1.user") != "u1" || text(t, v, "builds.4.status") != "ok" {
+	if text(t, v, "builds.1.cost") != "7" || text(t, v, "builds.1.who") != "" || text(t, v, "builds.1.user") != "u1" || text(t, v, "builds.4.status") != "ok" || text(t, v, "builds.5.host.cores") != "8" {
 		t.Error("old items under the new schema")
 	}
 	b := build(5)

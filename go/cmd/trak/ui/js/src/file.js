@@ -570,7 +570,7 @@ export class TObject {
     const path = this.child(rel);
     const p = r.leaves.find((x) => x.rel === full);
     if (p?.present) return new TLeaf(this.file, f, path, r, r.start + p.off, p.n);
-    if (p) return new TLeaf(this.file, f, path, r, 0, 0, p.field.hasDefault ? p.field.default : null);
+    if (p) return new TLeaf(this.file, f, path, r, 0, 0, p.field.hasDefault ? p.field.default : f.hasDefault ? f.default : null);
     // The append is older than the field, or the field's object is absent.
     const gone = r.gone.some((g) => full.startsWith(g));
     return new TLeaf(this.file, f, path, r, 0, 0, !gone && f.hasDefault ? f.default : null);

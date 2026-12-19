@@ -1,181 +1,237 @@
-# trak 1.2
+# trak 2.0
 
-trak is an append-only, human-readable text file holding one versioned tree of structured data. Every append creates a complete new version of the tree, and any field of any version is reached in O(log n) reads.
+trak is an append-only, human-readable text file holding one tree of structured data and its whole history. Every event adds to the end of the file. The state now, and the state at any past moment, are read in a few small reads.
 
 | Guarantee | How |
 |---|---|
-| Unambiguous | Boundaries come from lengths in footers. Content can't forge structure. |
-| Strings untouched | Values are copied, never escaped or inspected. |
-| Versioned | Every append is a full version. Old versions stay readable forever. |
-| Fast | Any field, list item or version in O(log n) reads. No scans. |
-| Greppable | Plain text. Each footer names the path it writes. |
+| Unambiguous | Boundaries come from lengths. Content can't forge structure. |
+| Text untouched | Values are copied, never escaped or inspected. |
+| Nothing is lost | A removal is an event too. Every past state stays readable. |
+| Fast | Any item, at any moment, in O(log n) reads. No scans. |
+| Readable | Plain text. Each event's line names what it wrote and when. |
 
 ## 1. Model
 
-- A file describes one root object, defined by its schema.
-- An object has named fields. A field is a leaf, a nested object, or an event list.
-- Leaves are `str`, `num`, `enum(a, b, …)` and `path`. `|str` is a `str` laid out as a block.
-- An event list (`event T`) is an append-only list of T, an object or a leaf. Items are numbered from 0. An item's leaves never change once written, but its own event lists can grow.
-- Plain fields (leaves and nested objects) are set when their object is written and never change. Anything that changes over time is an event list, and its current value is its latest item.
-- A version is the state of the root after one append. Version 0 is the empty root. Version 1 writes the root's own leaves. Every later append adds one item to one event list.
-- A path names any value: `sessions.12.turns.4999.reply`. Stored paths use item numbers from 0. In lookups, negative numbers count back from the latest item (-1).
-- Order is file order, across the whole tree. Each append's timestamp is its commit time and never decreases.
+- A file holds one root object, defined by its schema.
+- An object has named fields. A field is a **value**, a **nested object**, or a **list**.
+- A list holds items, each a value or an object. Items are numbered from 0 in the order they were added. An item's number never changes and is never used again.
+- **Only lists change.** Values and nested objects are written with the item that holds them and stay as they are. The lists inside an item can grow.
+- An **append** is one event. It adds an item to a list, removes an item, or restores a removed one.
+- A removed item isn't in the state from then on. It keeps its number and its content, and can be read by its path, added to, and restored.
+- The current value of a list of values is its last item that isn't removed. A setting is such a list. If it has no such item, it reads as its default.
+- A **version** is the state after an append. The first append makes version 1. Version 0 is the empty root.
+- The root holds only lists, and nested objects of lists.
+- A **path** names anything in the tree: `sessions.12.turns.4999.reply`. In lookups, a negative number counts back over the items that aren't removed: -1 is the last.
+- Each append has a timestamp, and timestamps never decrease.
 
 ## 2. Schema language
 
-| Syntax | Meaning |
+| Type | Means |
 |---|---|
-| `object name { … }` | A reusable object type |
-| `root name { … }` | The file's root. Exactly one. |
-| `field: T,` | A member. Trailing commas are allowed. |
-| `str`, `num`, `enum(a, b)`, `path` | Leaves. A `path` holds the path of an earlier value. |
-| `\|str` | A block leaf |
-| `T?` | Optional, for leaves and nested objects |
-| `{ … }` | An inline object |
-| `event T` | An append-only list of T |
-| `# text` | A description: on lines before an object or a field, or after a field on its first line |
+| `str` | Text, written on the line of its name |
+| `text` | Text, written as a block |
+| `num` | A number |
+| `enum(a, b)` | One of these words |
+| `path` | The path of something already in the file |
+| `name` | An object type defined in the schema |
+| `{ … }` | An object type written in place |
+| `list(T)` | A list of T |
+| `opt(T)` | T, or nothing |
 
-- Names match `[A-Za-z_][A-Za-z0-9_]*`. `num` values match `-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`. Enum words are names.
-- Types may be defined in any order. No type may contain itself, directly or through event lists, so the tree's depth is fixed by the schema. An unknown type name is an error.
-- Descriptions are part of the schema, and APIs and viewers expose them.
-- Comment lines at the very start of the schema, followed by a blank line, describe the file rather than the first type. Readers show them when listing files, and fall back to the root's description.
+```
+schema  = { ("root" | "object") name "{" { field "," } "}" }
+field   = name ":" type [ "=" default ]
+type    = "str" | "text" | "num" | "path" | name | "{" { field "," } "}"
+        | "enum" "(" name { "," name } ")" | "list" "(" type ")" | "opt" "(" type ")"
+default = string | number | name
+```
+
+- A schema has exactly one `root`. Types may be defined in any order. The comma before a closing brace or parenthesis is optional, and so is the comma before a comment.
+- Names match `[A-Za-z_][A-Za-z0-9_]*`. Enum words are names. The words of the language can't name a type.
+- A `num` matches `-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`.
+- No type may contain itself, directly or through lists, so the schema fixes the tree's depth.
+- A list can't directly hold a list or an `opt`, and an `opt` can't directly hold a list or an `opt`. An `opt` object can't contain lists.
+- **Defaults.** A value, or a list of values, can have one, of its own type; a `path` can't, and nor can an `opt`. A value's default is what it is when the writer leaves it out. A list's default is its current value while it has no items that aren't removed. A default takes no place in a list: it isn't an item.
+- **Strings** are in double quotes and may span lines. The escapes are `\"`, `\\`, `\n` and `\t`.
+- **Descriptions.** `#` starts a comment. Comment lines before a type or field describe it, as does a comment after a field or after a type's opening brace. Comment lines at the very start, followed by a blank line, describe the file.
 
 ```
 # A CI server.
 root ci {
-  name: str,
-  builds: event build,
+  name: list(str) = "ci",
+  builds: list(build),
 }
 
 # One build.
 object build {
   user: str,                   # who started it
-  status: event enum(running, ok, failed),
-  log: |str,
+  status: list(enum(running, ok, failed)) = running,
+  log: text,
 }
 ```
 
-## 3. File layout
+## 3. Changing the schema
+
+A file can be given a new schema at any point. It must be able to read what is already there:
+
+- The root keeps its name, and a field that refers to a named type keeps that name.
+- No field is dropped. No field changes type, except between `str` and `text`, and from T to `opt(T)`. An `opt(T)` may become T if T gets a default.
+- An enum may gain words, not lose them.
+- A new field is a list, an `opt`, or has a default. A new nested object holds only such fields.
+- Defaults, descriptions and the order of fields may change.
+
+An append is laid out by the schema in force where it stands: the last one before it. A field newer than the item reads as its default or as absent.
+
+A list's default, read as of a past moment, comes from the schema in force at that moment. The default of a plain value comes from the schema in force when the item was written, if that schema gives it one, and otherwise from the newest.
+
+## 4. The file
 
 ```
-trak 1.2                               magic line
-##[ schema ]##<VLQs>                   schema header, then the schema text
-<appends>                              each a body, then ==[ <path> <version> <timestamp> ]==<VLQs>
+trak 2.0
+<records>
 ```
 
-Lines end with LF. Lengths and offsets are in bytes.
+The first line is the magic line. Then the file is a sequence of **records**, each a body, which may be empty, followed by one line that ends it. Lines end with LF. Lengths and positions are in bytes. A record's line gives the length of its body, so a file is read from the end backward: each record says where the one before it ends.
 
-| Marker | Line |
+| Line | Ends |
 |---|---|
-| `##[ schema ]##` | Schema header |
-| `==[ … ]==` | Append footer |
-| `--[ path ]--` | Block start, inside a body |
-| `--[ /path ]--` | Block end, inside a body |
+| `##[ schema ]##` | A schema's text |
+| `==[ <path> <version> <timestamp> ]==` | An append |
+| `##[ index <version> <timestamp> ]##` | Nothing: an index line has no body (§5) |
 
-**Schema.** The header line is `##[ schema ]##` followed by VLQs: the schema text's length, the root append's length (version 1, body and footer), then an extension count E and E VLQs. The schema text follows it and ends with LF, and the root append follows that, so a reader finds the root's leaves in one read. It is the only schema: a file's schema never changes.
-
-**Append.** A body, then a footer line. The body holds the item's leaves, in schema order, depth first:
-
-| Leaf | Written as |
-|---|---|
-| Inline | `path: value` LF |
-| Block | `--[ path ]--` LF, value, LF, `--[ /path ]--` LF |
-| Absent | Nothing |
-
-The path is relative to the item, such as `context.used`. An item of a leaf list is written with the list's name as its path. The root append writes the root's leaves.
-
-**Footer.** `==[ <path> <version> <timestamp> ]==` followed by VLQs (§5). The path is the new item's path, such as `sessions.12.turns.4999`, or the root's name for version 1. The version is decimal. The timestamp is UTC, `YYYYMMDDTHHMMSS.sssZ`.
-
-## 4. Encoding
-
-Framing is ASCII except paths' item segments, which are decimal. Values are raw bytes, normally UTF-8.
+After the closing mark come letter VLQs, then LF.
 
 **Letter VLQ.** Every machine number is an unsigned base-26 number written in letters, most significant digit first. a–z are 0–25 with more digits following; A–Z are 0–25 and end the number. A VLQ never starts with a. Examples: 0 = `A`, 25 = `Z`, 26 = `bA`, 1520 = `cgM`.
 
-**References.** An append is referred to by one VLQ d: 0 means none, and d > 0 is the append whose footer line ends d − 1 bytes before this append's body starts. So d = 1 is the append just before.
+**A schema record** is the schema's text, which ends with LF, then its line with two VLQs: the length of the text, and a link to the schema before it. The link is 0 for the first schema, otherwise d, where the line of the schema before ends d − 1 bytes before this text starts. The first record of a file is a schema.
 
-**Pointers.** A pointer to a node is two VLQs, d and i. d = 0, i = 0 is none. d = 0, i > 0 is node i of this footer. d > 0, i > 0 is node i of append d.
+**An append** adds an item. The line's path is the new item's, its number the count of items ever added to the list. The version is one more than the append before. The timestamp is UTC, `YYYYMMDDTHHMMSS.sssZ`.
 
-## 5. Nodes
+The body holds the item's values in schema order, depth first:
 
-Each footer holds only the nodes that changed: the root, then each node on the path down to the new item. This is path copying: every unchanged part of the tree is reached through pointers to earlier nodes. Nodes are numbered from 1, root first, item last.
+| Value | Written as |
+|---|---|
+| `str`, `num`, `enum`, `path` | `name: value` LF |
+| `text` | `--[ name ]--` LF, the value, LF, `--[ /name ]--` LF |
+| Left out, or a list | Nothing |
 
-Footer VLQs, in order:
+The name is the path from the item, such as `context.used`. An item that is a value itself is written under its list's name. Values are raw bytes, normally UTF-8, and may hold anything, LF and these marks included.
 
-1. Body length.
-2. Version jump: a reference to the append of version J(v) (§6), 0 for version 0.
-3. Extension count E, then E VLQs.
-4. The item's leaf lengths, in schema order. An optional leaf is 0 if absent, else 1 then its length. An optional nested object is 0 if absent, else 1 then its leaves.
-5. The nodes.
+The VLQs are the body's length, then a length for each value in the same order:
 
-A footer's nodes follow from its path and the schema, so they carry no type tags. A node exists for the root, for each event list's trie levels, for each item, and for each nested object that contains an event list.
+| Value | VLQ |
+|---|---|
+| Required | Its length |
+| `opt`, or with a default | 0 if left out, otherwise its length + 1 |
+| An `opt` object | 0 if left out. Otherwise 1, then its values |
 
-**Object node.** Items and nested objects. The root node has only slots.
+**A removal** is an append with no body, with `-` before the path: `==[ -sessions.12 841 20261113T090000.000Z ]==A`. The item must be there and not removed. **A restoration** has `+` and the item must be removed. Their one VLQ is the body length, 0.
+
+```
+trak 2.0
+# A CI server.
+root ci {
+  name: list(str) = "ci",
+  builds: list(build),
+}
+
+# One build.
+object build {
+  user: str,                   # who started it
+  status: list(enum(running, ok, failed)) = running,
+  log: text,
+}
+##[ schema ]##iNA
+user: ann
+--[ log ]--
+Compiling core...
+ld: undefined symbol main
+--[ /log ]--
+==[ builds.0 1 20261113T090001.000Z ]==dBDbR
+status: failed
+==[ builds.0.status.0 2 20261113T090002.000Z ]==PG
+==[ -builds.0 3 20261113T090003.000Z ]==A
+```
+
+## 5. The index
+
+Every fact about the file is in its schemas and appends. An index line repeats where things are, so that a reader doesn't need to read them all. A file without any is valid.
+
+Items never move and never change. So one index answers for every moment: the state at a moment is what the newest index holds, without whatever ends after that moment.
+
+An index line describes the state right after the append before it, whose version and timestamp it repeats. It holds tree nodes for what changed since the index line before it, and points at earlier lines for the rest.
+
+**Header.** After `]##`, four VLQs:
 
 | # | Field | Meaning |
 |---|---|---|
-| 1 | k | This object's version count: 0 when created, +1 each time it changes |
-| 2 | prev | Pointer to its previous version, none at creation |
-| 3 | jump | Pointer to its version J(k), none when k = 0 |
-| 4 | leaves | Items only: a reference to the append holding its leaves, 0 for this one |
-| 5 | slots | One slot per event field and per nested object that contains an event list, in schema order |
+| 1 | k | This is the k-th index line of the file, from 1 |
+| 2 | prev | Link to index line k − 1, 0 if k is 1 |
+| 3 | jump | Link to index line J(k), 0 if J(k) is 0 |
+| 4 | schema | Link to the line of the schema in force |
 
-A slot for an event field is a list node: the item count, then a pointer to the root of the list's item trie, none if empty. A slot for a nested object is a pointer to its object node, none until one of its lists first changes; its first node has k = 0.
+A **link** is 0 for none, otherwise d: the line that ends d − 1 bytes before this line starts.
 
-**Leaf item node.** An item of a leaf list has an empty node: no VLQs. Its value is its append's body.
+**J.** J(0) = 0. For n ≥ 1, with p = n − 1: J(n) = J(J(p)) if p > J(p) and p − J(p) = J(p) − J(J(p)), otherwise J(n) = p. To go back from k to m < k, take the jump if it doesn't pass m, otherwise prev. That takes O(log k) steps.
 
-**Item trie.** A persistent vector with fanout 16. A list of c items has a trie of depth h, the smallest h ≥ 1 with 16^h ≥ c. Item m is found by its base-16 digits, most significant first. Entries at the bottom level point to the latest version of each item; entries above point to trie nodes.
+**Nodes** follow the header to the end of the line, numbered from 1. The last one is the root's. A **pointer** to a node is its number i, then, if i isn't 0, a link to its line, with 0 for this line. i = 0 is none. A pointer within a line points to a lower number.
 
-**Forms.** Trie nodes and slots have one of two forms:
+A **position** is where an append ends. The first position of a node is written as the distance back from this line's start, and the others of the same node as the distance forward from the one before. In an object node, every position is written as the first is.
 
-| Form | VLQs |
+| Kind | VLQs |
 |---|---|
-| 0, full | 0, the entry count n, then n entries |
-| 1, delta | 1, a base pointer, a bitmap of the entries written here, then those entries |
+| Object | 0, the number of entries, then per list that has items, in slot order: the slots skipped since the entry before, 2·count + (1 if it has marks), a pointer to its marks if it has any, and then: if the count is 1, the item's position and a pointer to the item's object node; otherwise a pointer to its page or branch |
+| Page | 1, the number of items, then per item: its position, and a pointer to its object node |
+| Branch | 2, the number of children, then per child: the position of its first item, and a pointer to it |
+| Marks | 3, a pointer to the list's marks before these, the number of marks, then per mark: the item's number, and the position of its removal or restoration |
 
-In a delta, bit j of the bitmap set means entry j is written here; other entries come from the base. The base must be a full node of the same kind. A full slots form always holds every slot, so its n is the slot count. A delta may write an entry past its base's count, and then every entry before it is in the base or written. Bitmaps are VLQs.
+- **Slots.** The lists an object holds are numbered from 0 in schema order, depth first, those in its nested objects included: `defaults.watchdog.w1` is a slot of the root. When a schema is followed by another, the lists of the old one keep their slots and new ones come after, in schema order.
+- **Counts** include removed items.
+- An item whose lists have no items has no object node, and neither does a value.
+- **Pages and branches** hold 16 entries, and only the last at each level may hold fewer. A list of c > 1 items has h levels, the smallest h ≥ 1 with 16^h ≥ c. Item m is found by its base-16 digits, most significant first; the last digit picks the item in its page.
+- **Marks.** An item is removed at a moment if it has an odd number of marks up to it.
 
-## 6. Navigation
+**The bytes are fixed.** A line is exactly the one this procedure gives. Write the root object's node:
 
-**Jump.** J(0) = 0. For n ≥ 1, with p = n − 1: J(n) = J(J(p)) if p > J(p) and p − J(p) = J(p) − J(J(p)), otherwise J(n) = p. To reach m < n, take the jump when its target is ≥ m, otherwise the previous one. Version jumps use the footer's reference; object versions use the node's prev and jump.
+1. *An object:* take its entries from its old node. For each of its lists that changed, or that has changes below it, in slot order, do 2. Then write the object's node.
+2. *A list:* for each old item with changes below it, in order, do 1. Then do the same for each new item with items in its own lists. Then, if it has new marks, write a marks node: if the list's last one holds fewer than 64, the new node holds its marks and the new ones, and points to the one before it; otherwise it holds the new ones and points to the last. Then, if any item is new or has a new node, and the list has more than one item, do 3 from its root. When a list outgrows its levels, the old root becomes the first child of a new one.
+3. *A branch:* do 3 for each child with a new or changed item, in order, then write the branch. *A page:* write it.
+
+**When to write one** is up to the writer. The reference writer adds a line after 1000 appends or 1 MiB since the last one, whichever comes first. There is never more than one for the same version.
+
+## 6. Reading
 
 | Need | Method | Cost |
 |---|---|---|
-| Latest version | The last valid footer | O(1) |
-| Version v | Version jumps from the latest | O(log n) |
-| Version at time t | The same walk on timestamps | O(log n) |
-| Previous version | The append just before this one | 1 read |
-| Item m of a list | Trie walk from its list node | O(log₁₆ n) |
-| Value at a path | Descend: slot, trie, item, at each level | O(depth · log₁₆ n) |
-| Version k of one object | Its prev and jump pointers | O(log n) |
-| Item count | Its list node | Free |
-| An item's leaves | Its leaves reference, then lengths from that footer | 1 read |
+| Open | Back from the end to the last index line | The records since it |
+| Item m of a list | Down its pages, or among the records since the index | O(log₁₆ n) per list on the path |
+| An item's values | Its append's line, then its body | 1 or 2 reads |
+| The count of a list at a past moment | Down its branches by position | O(log₁₆ n) |
+| Version v, or the last append at or before a time | Back over index lines by jumps, then the records between two of them | O(log n), and one stretch |
+| A page of rows | One page node per 16 rows, then each row's append | |
+| Everything since a version | The records after it | |
+| Text | All bodies, from the end | Brute force |
 
-A page of rows reads one footer and one body slice per visible row, plus the trie nodes above them.
+## 7. Writing and recovery
 
-## 7. Writer policy and bounds
+- Each append is one write. A bulk writer may put many appends in one write.
+- One writer at a time holds a lock on the file.
+- A value must match its type. A `path` must name something that exists before the append: an item, a list, an object, or a value that is there. It has no negative numbers. Text is never inspected.
+- If the clock steps back, an append gets the time of the one before it.
 
-Readers only follow pointers, so how a writer lays out nodes is a policy. Any policy is valid if every append meets these bounds, which check enforces:
+A crash can leave part of an append at the end of the file. A reader uses the last line that is a valid record: it parses, what is between it and the index line before it chains back without a gap, the versions and times follow each other, each item is the next of its list, and, for an append, the marks around its values are where the lengths say. It ignores the bytes after that, and a writer cuts them off when it opens the file.
 
-- A footer holds exactly the nodes on the changed path.
-- Every entry and slot the append didn't change equals the previous version's.
-- A delta's base is a full node, so any node is at most two reads.
-- Each append is one write.
+A writer must not cut off whole records. If a complete line right after the last valid record ends a record that starts where that one ends, the file is damaged, not torn, and the writer refuses it.
 
-The reference policy writes every node in full form, and every reference writer produces identical bytes with it. Other policies need only pass check, and every reader can read them.
+## 8. Check
 
-**Writer rules.** Write the magic line, then the schema, then the root append, then appends. Keep timestamps non-decreasing. Validate num, enum and path values: a path must name a value that exists before the append. Never inspect str values.
-
-## 8. Recovery
-
-A crash can leave a torn append at the end of the file. A reader uses the last line that is a valid footer: it parses, its version follows the previous footer's, and its body walk ends at its footer start. Bytes after it are ignored, and a writer reopening the file truncates them.
+`check` reads the whole file and requires everything above: each record starts where the last ends, versions count up from 1, times don't decrease, every item has the next number of an existing list, every value matches its type, the marks in each body are in place, and each index line is, byte for byte, the one that belongs there.
 
 ## 9. Compatibility
 
-| Reader meets | Reader does |
+| A reader meets | It |
 |---|---|
-| A major other than 1 in the magic line | Refuses the file |
-| A minor below 2 | Refuses the file; 1.0 and 1.1 were a different format |
-| A newer minor | Reads it with these rules |
-| E greater than it knows | Skips the extra VLQs |
-| A node layout from any valid policy | Reads it; layouts are policy, not format |
+| A major version other than 2 | Refuses the file |
+| A newer minor version | Reads it by these rules |
+
+A 1.2 file is a different format. `trak convert` rewrites one as 2.0.

@@ -51,7 +51,7 @@ root sophie {
   sessions: list(session),
 }
 
-# Session defaults. Each setting is an event list; its latest item is current.
+# Session defaults. Each setting is a list; its latest item is current.
 object settings {
   backend: list(enum(commercial, govcloud)) = commercial,
   model: list(str) = "atlas-2-large",
@@ -203,4 +203,4 @@ object result {
 | `sessions.N.compactions` | A handover is written | API session switches |
 | `sessions.N.results` | The agent calls sophie_done | Task completion |
 
-A normal turn writes three appends: turn, launch, exit. Nanny mode at a turn needs no field: it's `sessions.N.nanny` read at that turn's version.
+A normal turn writes three appends: turn, launch, exit. Nanny mode at a turn needs no field: it's `sessions.N.nanny` as of that turn's version.

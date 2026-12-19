@@ -7,7 +7,7 @@ root sophie {
   sessions: list(session),
 }
 
-# Session defaults. Each setting is an event list; its latest item is current.
+# Session defaults. Each setting is a list; its latest item is current.
 object settings {
   backend: list(enum(commercial, govcloud)) = commercial,
   model: list(str) = "atlas-2-large",

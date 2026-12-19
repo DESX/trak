@@ -247,6 +247,8 @@ func (o *Object) leafOf(r *record, f *Field, rel string) Leaf {
 			l.Present, l.off, l.Len = true, r.Start+p.off, p.n
 		} else if p.field.HasDefault {
 			l.setDefault(p.field.Default)
+		} else if f.HasDefault { // it was opt then
+			l.setDefault(f.Default)
 		}
 		return l
 	}

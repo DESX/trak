@@ -4,9 +4,43 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-The spec and the libraries share one version number.
+The format has its own version, in the first line of every file. The libraries' version
+is separate since trak 2.0.
 
 ## [Unreleased]
+
+A new format, trak 2.0. `trak convert` rewrites 1.2 files. See
+[docs/ASSESSMENT.md](docs/ASSESSMENT.md) for why, and [SPEC.md](SPEC.md).
+
+### Added
+
+- **Removal.** An item can be removed from a list, and restored. The past keeps it.
+- **Defaults** in the schema, for values and for lists of values.
+- **Schema changes.** `OpenWriter` can give a file a newer schema.
+- **Views**: the state now, at a version, or as of a time, all read alike. A view never
+  changes, and many goroutines can read while one writes.
+- **Subscriptions**: `Subscribe`, `Wait` and `Changes`, in the writer's process or another.
+- **Search**: `File.Search`, and `trak search`.
+- `Writer.Bulk`, for writing a great many events at once.
+- `trak convert`, and `trak get --at` with a time.
+- The JS reader and the viewer (UI 2.0.0) read the same things: removed items, defaults,
+  and the state at any version.
+
+### Changed
+
+- **Each event's line** holds only its path, version, time and lengths: about 70 bytes, down
+  from about 280 (reference) or 180 (delta) on the same kind of small log, and from more in
+  large ones. The copied tree paths are gone.
+- **An index line** after 1000 events or 1 MiB takes their place, about 10,600 bytes per
+  thousand events.
+- **Type syntax**: `list(T)`, `opt(T)` and `text`, for `event T`, `T?` and `|str`.
+- The root holds only lists, and version 0 is the empty file.
+- `OpenWriter` creates the file if it isn't there. `Create` is gone.
+- A clock that steps back no longer makes an append fail: it gets the last event's time.
+
+### Removed
+
+- Writer policies, and per-object version numbers.
 
 ## [1.2.0] - Unreleased
 
