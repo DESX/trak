@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { Blocks, BytesSource, NotFoundError, TrakFile, decodeVLQs, depth, encodeVLQ, jump, parseSchema } from "../src/index.js";
+import { Blocks, BytesSource, NotFoundError, TrakFile, decodeVLQs, encodeVLQ, jump, parseSchema } from "../src/index.js";
 
 const vec = (name) => readFileSync(fileURLToPath(new URL(`../../conformance/valid/${name}.trak`, import.meta.url)));
 
-test("VLQs, jumps and depths", () => {
+test("VLQs and jumps", () => {
   for (const [n, s] of [[0, "A"], [25, "Z"], [26, "bA"], [1520, "cgM"]]) {
     assert.equal(encodeVLQ(n), s);
     assert.deepEqual(decodeVLQs(new TextEncoder().encode(s), 0, s.length), [n]);
@@ -26,70 +26,76 @@ test("VLQs, jumps and depths", () => {
     assert.equal(cur, m);
     assert.ok(steps < 4 * Math.log2(n) + 4, `${steps} steps from ${n} to ${m}`);
   }
-  assert.deepEqual([1, 16, 17, 256, 257, 4096, 4097].map(depth), [1, 1, 2, 2, 3, 3, 4]);
 });
 
-test("schema errors carry positions, descriptions are kept", () => {
-  const s = parseSchema("# The root.\nroot r {\n  a: str,   # an a\n  b: event { c: num },\n}\n");
+test("schema errors carry positions, descriptions and defaults are kept", () => {
+  const s = parseSchema('# The root.\nroot r {\n  a: list(str) = "x\n\\"y\\"",   # an a\n  b: list({ c: num = -1.5, d: opt(enum(p, q)) }),\n}\n');
   assert.equal(s.root.desc, "The root.");
   assert.equal(s.root.field("a").desc, "an a");
-  assert.equal(s.root.slots.length, 1);
-  assert.equal(s.desc, "");
-  const d = parseSchema("# A test file.\n# Two lines.\n\n# The root.\nroot r { a: str }\n");
+  assert.equal(s.root.field("a").default, 'x\n"y"');
+  assert.equal(s.field("b.*.c").default, "-1.5");
+  assert.equal(s.field("b.3.d").typeString, "opt(enum(p, q))");
+  assert.deepEqual(s.root.lists.map((l) => l.rel), ["a", "b"]);
+  const d = parseSchema("# A test file.\n# Two lines.\n\n# The root.\nroot r { a: list(str) }\n");
   assert.equal(d.desc, "A test file. Two lines.");
   assert.equal(d.root.desc, "The root.");
-  assert.throws(() => parseSchema("root r { a: strr }"), /unknown type strr/);
-  assert.throws(() => parseSchema("root r { a: str, a: num }"), /defined twice \(line 1, column 18\)/);
-  assert.throws(() => parseSchema("object o { x: o }\nroot r { o: o }"), /contains itself/);
-  assert.throws(() => parseSchema("object o { x: num }"), /no root/);
+  for (const [src, msg] of [
+    ["root r { a: list(strr) }", /unknown type strr/],
+    ["root r { a: list(str), a: list(num) }", /defined twice \(line 1, column 24\)/],
+    ["object o { x: o }\nroot r { o: list(o) }", /contains itself/],
+    ["object o { x: num }", /no root/],
+    ["root r { a: str }", /holds only lists/],
+    ["root r { a: list(num) = x }", /not a default/],
+    ["root r { a: list(opt(str)) }", /list can't hold opt/],
+  ]) assert.throws(() => parseSchema(src), msg);
 });
 
-test("versions, items and lookups by time", async () => {
-  const f = await TrakFile.open(new BytesSource(vec("005-trie-growth")));
-  assert.equal(f.version, 310);
-  const counts = await f.get("counts");
-  assert.equal(counts.length, 300);
-  assert.equal(await (await counts.item(299)).text(), "299");
-  assert.equal(await (await counts.item(-1)).text(), "299");
-  assert.equal(await (await f.get("counts.-300")).text(), "0");
-  await assert.rejects(counts.item(300), NotFoundError);
-  await assert.rejects(f.get("nope"), NotFoundError);
-  const items = await counts.range(10, 50);
-  assert.deepEqual(await Promise.all(items.map((x) => x.text())), Array.from({ length: 40 }, (_, i) => String(10 + i)));
-  // Old versions: each append is one.
-  for (const v of [1, 2, 3, 100, 310]) {
-    const c = await f.get("counts", v);
-    const a = await f.appendAt(v);
-    assert.equal(a.version, v);
-    assert.ok(c.length <= Math.max(0, v - 1));
+test("items, rows and lookups by time", async () => {
+  for (const name of ["005-growth", "006-growth-no-index"]) {
+    const f = await TrakFile.open(new BytesSource(vec(name)));
+    assert.equal(f.version, 617);
+    const counts = await f.get("counts");
+    assert.equal(counts.length, 600);
+    assert.equal(await (await counts.item(599)).text(), "599");
+    assert.equal(await (await f.get("counts.-600")).text(), "0");
+    await assert.rejects(counts.item(600), NotFoundError);
+    await assert.rejects(f.get("nope"), NotFoundError);
+    const items = await counts.range(10, 50);
+    assert.deepEqual(await Promise.all(items.map((x) => x.text())), Array.from({ length: 40 }, (_, i) => String(10 + i)));
+    for (const v of [1, 2, 200, 617]) {
+      const a = await f.append(v);
+      assert.equal(a.version, v);
+      assert.equal(await f.versionAsOf(a.ms), v);
+      assert.equal(await f.versionAsOf(a.ms - 1), v - 1);
+      assert.equal((await f.get("counts", v)).count + (await f.get("words", v)).count, v);
+    }
+    assert.equal(await f.versionAsOf(0), 0);
+    assert.equal(await f.nextChange(1, 1, "words"), 2);
+    assert.equal(await f.nextChange(617, -1, "words.0"), 2);
+    assert.equal(await f.nextChange(2, 1, "words.0"), 0);
+    assert.deepEqual((await f.changes(90, 95)).map((a) => a.version), [91, 92, 93, 94, 95]);
   }
-  // Every version's timestamp is one second after the last.
-  const a = await f.appendAt(200);
-  assert.equal(await f.versionAt(a.ms), 200);
-  assert.equal(await f.versionAt(a.ms - 1), 200);
-  assert.equal(await f.versionAt(0), 1);
-  assert.equal(await f.versionAt(a.ms + 1e9), 0);
 });
 
-test("object versions step back through prev and jump", async () => {
-  const f = await TrakFile.open(new BytesSource(vec("004-nested")));
-  const limits = await f.get("config.limits");
-  assert.equal(await limits.k(), 2);
-  const v0 = await limits.at(0);
-  assert.deepEqual([(await v0.list("soft")).length, (await v0.list("hard")).length], [1, 0]);
-  const root = await f.get("");
-  assert.equal(await root.k(), f.version - 1);
-  assert.equal((await root.at(0)).version, 1);
-  const item = await f.get("items.0");
-  assert.equal(await item.k(), 2);
-  assert.equal((await (await item.at(1)).get("sub.log")).length, 1);
-  assert.equal(await (await f.get("items.1.extra.why")).text(), "because\nof this");
-  assert.equal((await f.get("items.0.extra.why")).present, false);
-  assert.equal((await f.get("items.0.meta.size")).present, false);
+test("removed items leave the rows and keep their paths; defaults fill in", async () => {
+  const f = await TrakFile.open(new BytesSource(vec("008-removal")));
+  const builds = await f.get("builds");
+  assert.ok(builds.removed.length > 3);
+  assert.equal(builds.length, builds.count - builds.removed.length);
+  const rows = await builds.range(0, builds.length);
+  assert.deepEqual(rows.map((o) => o.removed), rows.map(() => false));
+  const m = builds.removed[0];
+  assert.equal((await builds.item(m)).removed, true);
+  assert.equal(await (await f.get(`builds.${m}.user`)).text(), `u${m}`);
+  const retries = await (await f.get("config.retries")).current();
+  assert.deepEqual([retries.isDefault, await retries.text()], [true, "2"]);
+  const os = await f.get("builds.0.host.os");
+  assert.deepEqual([os.isDefault, os.present, await os.text()], [true, true, "linux"]);
+  assert.equal((await f.get("builds.0.parent")).present, false);
 });
 
 test("a growing file: refresh finds new appends and ignores a torn tail", async () => {
-  const full = vec("005-trie-growth");
+  const full = vec("005-growth");
   let size = 2000;
   const src = {
     get size() {
@@ -107,15 +113,15 @@ test("a growing file: refresh finds new appends and ignores a torn tail", async 
   assert.ok(v1 > 1 && f.size <= 2000);
   size = full.length - 5; // the last append torn
   assert.equal(await f.refresh(), true);
-  assert.equal(f.version, 309);
+  assert.equal(f.version, 616);
   size = full.length;
   assert.equal(await f.refresh(), true);
-  assert.equal(f.version, 310);
+  assert.equal(f.version, 617);
   assert.equal(await f.refresh(), false);
 });
 
 test("reads in one turn of the event loop go out as one request", async () => {
-  const bytes = vec("005-trie-growth");
+  const bytes = vec("005-growth");
   const log = [];
   const blocks = new Blocks(new BytesSource(bytes), { blockSize: 256, log: (r) => log.push(r) });
   await Promise.all([blocks.read(0, 10), blocks.read(5000, 10), blocks.read(300, 600), blocks.read(9000, 1)]);

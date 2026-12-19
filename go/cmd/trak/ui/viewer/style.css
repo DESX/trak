@@ -208,6 +208,8 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .row { height: 26px; border-bottom: 1px solid var(--line); }
 .row:hover { background: var(--panel); }
 .row.hit { background: var(--hit); }
+.row.removed { opacity: 0.55; text-decoration: line-through; }
+.c.default { color: var(--dim); font-style: italic; }
 .c {
   min-width: 0;
   padding: 0 8px;
@@ -245,6 +247,9 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .line .history { margin-left: 8px; font-size: 11px; }
 .line .src { margin-left: 10px; color: var(--dim); font-size: 11px; visibility: hidden; }
 .line:hover .src { visibility: visible; }
+.line .default { margin-left: 8px; color: var(--dim); font-size: 11px; font-style: italic; }
+.op { margin-left: 8px; color: var(--accent); font-weight: 500; }
+.sdefault { color: var(--dim); }
 .page { padding: 0 6px; font-size: 11px; margin-left: 4px; }
 .expand { cursor: pointer; }
 

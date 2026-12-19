@@ -2,7 +2,7 @@
 // fields with their types and descriptions. Named types are links to their definition,
 // and each type lists the fields that use it. "Text" shows the schema as written.
 
-import { h, typeName } from "./util.js";
+import { defaultOf, h, typeName } from "./util.js";
 
 export class SchemaView {
   constructor(app, file) {
@@ -62,7 +62,7 @@ export class SchemaView {
     const rows = [];
     for (const f of t.fields) {
       const k = `${key}.${f.name}`;
-      const inline = (f.kind === "object" && !f.type.name) || (f.kind === "event" && f.item.kind === "object" && !f.item.type.name);
+      const inline = (f.kind === "object" && !f.type.name) || (f.kind === "list" && f.item.kind === "object" && !f.item.type.name);
       const open = inline && !this.closed.has(k);
       const row = h(
         `div.line.sfield${inline ? ".openable" : ""}`,
@@ -71,27 +71,26 @@ export class SchemaView {
         h("span.key", {}, f.name),
         ": ",
         this.typeExpr(f),
+        f.hasDefault ? h("span.sdefault", { title: f.default }, ` = ${defaultOf(f)}`) : null,
         f.desc ? h("span.desc", {}, `# ${f.desc}`) : null,
       );
       if (inline) row.addEventListener("click", (e) => !e.target.closest("a") && (this.closed.has(k) ? this.closed.delete(k) : this.closed.add(k), this.draw()));
       rows.push(row);
-      if (open) rows.push(this.fieldRows(f.kind === "event" ? f.item.type : f.type, k, depth + 1));
+      if (open) rows.push(this.fieldRows(f.kind === "list" ? f.item.type : f.type, k, depth + 1));
     }
     return h("div", {}, rows);
   }
 
   /** A field's type, with named types as links. */
   typeExpr(f) {
-    const parts = [];
-    let x = f;
-    if (x.kind === "event") {
-      parts.push(h("span.kw.event", { title: "An append-only list: each item is one append" }, "event "));
-      x = x.item;
-    }
-    if (x.kind === "object") parts.push(x.type.name ? this.typeLink(x.type) : h("span.dim", {}, "{ … }"));
-    else parts.push(h("span.stype-leaf", {}, typeName(x)));
-    if (x.optional && x.kind === "object") parts.push("?");
-    return h("span.sexpr", {}, parts);
+    const wrap = (name, title, inner) => [h("span.kw.event", { title }, name), "(", ...inner, ")"];
+    const expr = (x) => {
+      if (x.kind === "list") return wrap("list", "Items are only added: a removal leaves the item in the history", expr(x.item));
+      if (x.optional) return wrap("opt", "The value can be left out", expr(Object.assign(Object.create(x), { optional: false })));
+      if (x.kind === "object") return [x.type.name ? this.typeLink(x.type) : h("span.dim", {}, "{ … }")];
+      return [h("span.stype-leaf", {}, typeName(x))];
+    };
+    return h("span.sexpr", {}, expr(f));
   }
 
   typeLink(t, label = t.name) {
@@ -130,7 +129,7 @@ function usedBy(s) {
   const out = new Map();
   const walk = (owner, t, prefix) => {
     for (const f of t.fields) {
-      const x = f.kind === "event" ? f.item : f;
+      const x = f.kind === "list" ? f.item : f;
       if (x.kind !== "object") continue;
       if (x.type.name) {
         if (!out.has(x.type)) out.set(x.type, []);

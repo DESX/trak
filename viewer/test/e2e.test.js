@@ -6,7 +6,7 @@
 //
 // Environment:
 //   TRAK_DATA      a directory of .trak files to test; by default sophie-gen writes
-//                  small ones, one per writer policy
+//                  a small one
 //   TRAK_BIN       a built trak CLI; by default it is built from ../../go
 //   TRAK_CHROMIUM  a Chromium binary to use instead of Playwright's
 //   TRAK_PERF_OUT  where to write the measurements as JSON
@@ -40,9 +40,7 @@ if (!data) {
   mkdirSync(data);
   const gen = exe("sophie-gen");
   execFileSync("go", ["build", "-o", gen, "./cmd/sophie-gen"], { cwd: join(repo, "go"), stdio: "inherit" });
-  for (const policy of ["reference", "delta"]) {
-    execFileSync(gen, ["-q", "--size", "40MB", "--seed", "1", "--policy", policy, join(data, `sophie-${policy}.trak`)], { stdio: "inherit" });
-  }
+  execFileSync(gen, ["-q", "--size", "40MB", "--seed", "1", join(data, "sophie.trak")], { stdio: "inherit" });
 }
 
 before(async () => {
@@ -230,7 +228,7 @@ describe("viewer", () => {
       await p.waitForSelector(".view:not([hidden]) .h.group:not(.collapsed) >> text=context");
       assert.ok(await p.isVisible(".view:not([hidden]) .h >> text=used"));
 
-      // Step the defaults through their versions.
+      // Step the defaults through the file's versions.
       await p.evaluate(() => window.trakApp.navigate("tree:defaults@0"));
       await p.waitForSelector(".view:not([hidden]) .line");
       const steps = [];

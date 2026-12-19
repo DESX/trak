@@ -45,13 +45,11 @@ jobs:
       - name: Fuzz
         if: runner.os == 'Linux' && matrix.go == 'stable'
         run: go test -run '^$' -fuzz '^FuzzRead$' -fuzztime 60s .
-      - name: A 200 MB Sophie file passes check, under each policy
+      - name: A 200 MB Sophie file passes check
         if: runner.os == 'Linux' && matrix.go == 'stable'
         run: |
-          for p in reference delta; do
-            go run ./cmd/sophie-gen -q --size 200MB --seed 1 --policy $p "$RUNNER_TEMP/s-$p.trak"
-            go run ./cmd/trak check "$RUNNER_TEMP/s-$p.trak"
-          done
+          go run ./cmd/sophie-gen -q --size 200MB --seed 1 "$RUNNER_TEMP/s.trak"
+          go run ./cmd/trak check "$RUNNER_TEMP/s.trak"
 
   js:
     name: javascript / node ${{ matrix.node }} / ${{ matrix.os }}

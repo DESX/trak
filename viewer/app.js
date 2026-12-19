@@ -1,5 +1,5 @@
 // The viewer: a pane of open files on the left, and tabs of views on the right. Every
-// view has a URL: #f=FILE&v=SPEC, where SPEC is tree:PATH@k, items:LIST@n, table:LIST@row
+// view has a URL: #f=FILE&v=SPEC, where SPEC is tree:PATH@version, items:LIST@n, table:LIST@n
 // or log:@version. The viewer knows nothing about any schema; it reads it from the file.
 
 import { BlobSource, ServeSource, TrakFile } from "../js/src/index.js";
@@ -200,7 +200,7 @@ class App {
     this.drawFiles();
     this.drawTabs();
     this.drawStatus();
-    if (!o.tabs.length) this.navigate(`tree:@${o.file.version - 1}`, false);
+    if (!o.tabs.length) this.navigate(`tree:@${o.file.version}`, false);
     else this.showTab(o.active ?? o.tabs[0]);
   }
 
@@ -225,11 +225,11 @@ class App {
       this.drawFiles();
       this.drawStatus();
     }
-    const spec = q.get("v") ?? `tree:@${o.file.version - 1}`;
+    const spec = q.get("v") ?? `tree:@${o.file.version}`;
     await this.openSpec(spec);
   }
 
-  /** Open a view: tree:PATH@k, items:LIST@n, table:LIST@row, log:@v. */
+  /** Open a view: tree:PATH@version, items:LIST@n, table:LIST@n, log:@v. */
   navigate(spec, push = true) {
     const key = this.current?.key;
     if (!key) return;
@@ -329,7 +329,7 @@ class App {
       }
       const f = typ?.field(seg);
       if (!f) return null;
-      if (f.kind === "event") {
+      if (f.kind === "list") {
         item = f.item;
         kind = "list";
       } else if (f.kind === "object") {
@@ -344,7 +344,7 @@ class App {
   openPath(path) {
     const segs = path.split(".");
     while (segs.length && !/^\d+$/.test(segs[segs.length - 1])) segs.pop();
-    if (segs.length < 2 || this.kindOf(segs.slice(0, -1).join(".")) !== "list") return this.navigate(`tree:@${this.current.file.version - 1}`);
+    if (segs.length < 2 || this.kindOf(segs.slice(0, -1).join(".")) !== "list") return this.navigate(`tree:@${this.current.file.version}`);
     this.navigate(`items:${segs.slice(0, -1).join(".")}@${segs[segs.length - 1]}`);
   }
 
@@ -359,7 +359,7 @@ class App {
   crumbs(path, kind) {
     const root = this.current.file.schema.root.name;
     const segs = path ? path.split(".") : [];
-    const parts = [h("a", { href: "#", onclick: (e) => (e.preventDefault(), this.navigate(`tree:@${this.current.file.version - 1}`)) }, root)];
+    const parts = [h("a", { href: "#", onclick: (e) => (e.preventDefault(), this.navigate(`tree:@${this.current.file.version}`)) }, root)];
     segs.forEach((s, i) => {
       const p = segs.slice(0, i + 1).join(".");
       const k = this.kindOf(p);

@@ -120,16 +120,11 @@ export function font(family, size, weight = 400) {
   return `${weight} ${size}px ${getComputedStyle(document.documentElement).getPropertyValue(family).trim()}`;
 }
 
-/** How a field's type is written in the schema: num, |str, enum(a, b), event turn, … */
-export function typeName(f) {
-  if (!f) return "";
-  let t;
-  if (f.kind === "event") t = `event ${typeName(f.item)}`;
-  else if (f.kind === "object") t = f.type?.name || "{ … }";
-  else if (f.kind === "enum") t = `enum(${f.words.join(", ")})`;
-  else t = f.block ? "|str" : f.kind;
-  return f.optional ? `${t}?` : t;
-}
+/** How a field's type is written in the schema: num, enum(a, b), list(turn), … */
+export const typeName = (f) => f?.typeString ?? "";
+
+/** A field's default as the schema writes it, or "". */
+export const defaultOf = (f) => (!f?.hasDefault ? "" : ["str", "text"].includes((f.item ?? f).kind) ? JSON.stringify(firstLine(f.default, 60)[0]) : f.default);
 
 /** A field's description, or its type's. */
 export const descOf = (f) => f?.desc || f?.type?.desc || f?.item?.type?.desc || "";

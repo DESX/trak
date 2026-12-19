@@ -1,4 +1,5 @@
-// The table view: one row per item of an event list, one column per leaf. Nested
+// The table view: one row per item of a list, one column per leaf.
+// Removed items keep their row, struck out, since the table shows the whole list. Nested
 // objects are column groups, collapsed to one column until expanded; expanding one adds
 // a header row that spans its leaves. Rows come in pages from the reader, and the
 // scrollbar maps to the whole list.
@@ -35,7 +36,7 @@ export class TableView {
 
   async init(pos = 0) {
     this.list = await this.file.get(this.path);
-    if (!this.list.field) throw new Error(`${this.path} is not an event list`);
+    if (!this.list.field) throw new Error(`${this.path} is not a list`);
     this.item = this.list.field.item;
     this.layoutKey = `trak.layout.${this.file.schema.root.name}.${pattern(this.path)}`;
     this.layout = { expanded: [], hidden: [], order: {}, widths: {}, ...(store(this.layoutKey) ?? {}) };
@@ -75,14 +76,15 @@ export class TableView {
   }
 
   updateCount() {
-    this.count.textContent = `${fmtInt(this.list.count)} rows`;
+    const gone = this.list.removed.length;
+    this.count.textContent = `${fmtInt(this.list.count)} rows${gone ? `, ${fmtInt(gone)} removed` : ""}`;
   }
 
   /** Pick up appends: the list may have grown. */
   async refresh() {
     const list = await this.file.get(this.path);
-    if (list.count === this.list.count) return;
     const atEnd = this.pos >= this.scroller.max;
+    this.rows.clear(); // the lists in a row may have grown, and items been removed
     this.list = list;
     this.updateCount();
     this.scroller.setRange(this.list.count, this.page);
@@ -136,7 +138,7 @@ export class TableView {
       prefix,
       type.fields.map((f) => {
         const key = prefix + f.name;
-        if (f.kind === "event") return { key, name: f.name, field: f, kind: "list" };
+        if (f.kind === "list") return { key, name: f.name, field: f, kind: "list" };
         if (f.kind === "object") return { key, name: f.name, field: f, kind: "group", children: this.fieldColumns(f.type, key + ".") };
         return { key, name: f.name, field: f, kind: "leaf" };
       }),
@@ -194,7 +196,7 @@ export class TableView {
     else if (c.field?.kind === "enum") w = Math.max(w, ...c.field.words.map((x) => textWidth(x, mono) + 10));
     for (const r of rows) {
       let t = 0;
-      if (c.kind === "list") t = textWidth(`${fmtInt(r.cells.get(c.key)?.list?.count ?? 0)} ▸`, mono);
+      if (c.kind === "list") t = textWidth(`${fmtInt(r.cells.get(c.key)?.list?.length ?? 0)} ▸`, mono);
       else if (c.kind === "group") t = textWidth(groupSummary(r, c), mono);
       else if (c.kind === "leaf") {
         const v = r.cells.get(c.key);
@@ -481,7 +483,7 @@ export class TableView {
       else runs.push([m, m + 1]);
     }
     for (const [a, b] of runs) {
-      const p = this.list.range(a, b).then((items) => Promise.all(items.map((it, i) => this.rowOf(a + i, it))));
+      const p = this.list.rangeAll(a, b).then((items) => Promise.all(items.map((it, i) => this.rowOf(a + i, it))));
       for (let m = a; m < b; m++) {
         const one = p.then((rows) => {
           this.rows.set(m, rows[m - a]);
@@ -504,21 +506,21 @@ export class TableView {
 
   async rowOf(m, item) {
     const cells = new Map();
-    let ft;
+    let rec;
     if (item.leaves) {
       const leaves = await item.leaves();
-      ft = leaves[0]?.footer ?? (await item.leafFooter());
+      rec = await item.created();
       const [texts, lists] = await Promise.all([
         Promise.all(leaves.map((l) => (l.present ? l.text(CELL_BYTES) : null))),
-        Promise.all(item.type.fields.filter((f) => f.kind === "event").map((f) => item.list(f.name))),
+        Promise.all(item.type.fields.filter((f) => f.kind === "list").map((f) => item.list(f.name))),
       ]);
       leaves.forEach((l, i) => cells.set(l.path.slice(item.path.length + 1), { leaf: l, text: texts[i] }));
       for (const l of lists) cells.set(l.path.slice(item.path.length + 1), { list: l });
     } else {
-      ft = item.footer;
+      rec = item.record;
       cells.set(this.item.name, { leaf: item, text: await item.text(CELL_BYTES) });
     }
-    return { m, item, stamp: ft.stamp, version: ft.version, cells };
+    return { m, item, stamp: rec.stamp, version: rec.version, cells };
   }
 
   /** Show rows from position p. `fromJump` times a jump rather than a scroll. */
@@ -550,6 +552,10 @@ export class TableView {
     for (const r of this.current) {
       const row = h("div.row", { "data-m": r.m, onclick: () => this.select(r.m), oncontextmenu: (e) => this.rowMenu(e, r) });
       if (r.m === this.selected) row.classList.add("hit");
+      if (this.list.isRemoved(r.m)) {
+        row.classList.add("removed");
+        row.title = "Removed";
+      }
       for (const c of this.leaves) row.append(this.cell(r, c));
       frag.append(row);
     }
@@ -564,7 +570,7 @@ export class TableView {
   rowMenu(e, r) {
     contextMenu(e, [
       ["Tree view at this row", () => this.app.navigate(`items:${this.path}@${r.m}`)],
-      r.item.at ? ["Versions of this item", () => this.app.navigate(`tree:${r.item.path}`)] : null,
+      r.item.type ? ["History of this item", () => this.app.navigate(`tree:${r.item.path}`)] : null,
       ["Show in log", () => this.app.navigate(`log:@${r.version}`)],
     ]);
   }
@@ -585,7 +591,7 @@ export class TableView {
     if (c.kind === "list") {
       const l = v?.list;
       el.classList.add("count");
-      el.append(h("a", { href: "#", onclick: (e) => (e.preventDefault(), this.app.navigate(`table:${l.path}@0`)) }, `${fmtInt(l?.count ?? 0)} ▸`));
+      el.append(h("a", { href: "#", onclick: (e) => (e.preventDefault(), this.app.navigate(`table:${l.path}@0`)) }, `${fmtInt(l?.length ?? 0)} ▸`));
       el.addEventListener("contextmenu", (e) => this.app.listMenu(e, l.path));
       return el;
     }
@@ -595,6 +601,10 @@ export class TableView {
       return el;
     }
     const f = c.field;
+    if (v.leaf.isDefault) {
+      el.classList.add("default");
+      el.title = "The schema's default";
+    }
     const [line, cut] = firstLine(v.text);
     const more = cut || v.leaf.len > CELL_BYTES;
     if (f.kind === "num") el.classList.add("num");
@@ -645,7 +655,7 @@ export class TableView {
 }
 
 function fallbackWidth(c) {
-  return c.kind === "meta" ? (c.key === "#" ? 80 : 190) : c.kind === "list" ? 90 : c.kind === "group" ? 220 : c.field?.block ? 320 : c.field?.kind === "num" ? 100 : 150;
+  return c.kind === "meta" ? (c.key === "#" ? 80 : 190) : c.kind === "list" ? 90 : c.kind === "group" ? 220 : c.field?.kind === "text" ? 320 : c.field?.kind === "num" ? 100 : 150;
 }
 
 const parentKey = (k) => (k.includes(".") ? k.slice(0, k.lastIndexOf(".") + 1) : "");

@@ -1,320 +1,531 @@
-// Reading a trak file (SPEC §6, §8). A port of go/file.go and go/object.go: every read
-// is async and goes through the block cache.
+// Reading a trak file at any moment (SPEC §6). A port of go/file.go and go/view.go: every
+// read is async and goes through the block cache.
 
 import { FormatError, NotFoundError, UnsupportedVersionError } from "./errors.js";
-import { NodeKind, NONE, isNone, parseFooter, written } from "./format.js";
+import { FIRST, checkBody, isIndex, layout, parseLine, splitItem } from "./format.js";
+import { FANOUT, levels, parseIndex } from "./nodes.js";
 import { Kind, parseSchema } from "./schema.js";
 import { Blocks } from "./source.js";
-import { decodeVLQs, depth, jump } from "./vlq.js";
 
 const dec = new TextDecoder();
+const enc = new TextEncoder();
+
+const EMPTY = Object.freeze({ count: 0, marks: null, one: null, root: null });
+
+/**
+ * The newest index line and everything after it. Views of any moment read through it.
+ * It only grows; a new index line starts a new one.
+ */
+class State {
+  constructor(tree, size) {
+    this.tree = tree;
+    this.size = size; // the end of the last record
+    this.recent = []; // the appends after the tree
+    this.tail = new Map(); // list path → { base, ends, marks } since the tree
+  }
+  get last() {
+    return this.recent[this.recent.length - 1] ?? this.tree;
+  }
+  get version() {
+    return this.last?.version ?? 0;
+  }
+  get ms() {
+    return this.last?.ms ?? 0;
+  }
+}
+
+/** The first i in [0, n) that ok holds for, or n. It must hold for every i after one it holds for. */
+function firstWhere(n, ok) {
+  let lo = 0;
+  while (lo < n) {
+    const mid = Math.floor((lo + n) / 2);
+    if (ok(mid)) n = mid;
+    else lo = mid + 1;
+  }
+  return lo;
+}
 
 export class TrakFile {
   /** Open a file over a source. Options: { blockSize, maxBytes, log }. */
   static async open(source, opts = {}) {
     const f = new TrakFile(new Blocks(source, opts));
-    await f.readHeader();
-    await f.findLatest(source.size);
+    await f.checkMagic();
+    await f.advance(source.size);
+    if (!f.st) throw new FormatError("the file has no schema", FIRST);
     return f;
   }
 
   constructor(blocks) {
     this.blocks = blocks;
-    this.schema = null;
-    this.schemaEnd = 0;
-    this.rootEnd = 0;
-    this.size = 0;
-    this.latest = null;
     this.magic = "";
-    this.cache = new Map(); // end → Promise<footer>
+    this.schemas = []; // { start, end, schema }, oldest first
+    this.st = null;
+    this.records = new Map(); // end → Promise of a laid out append
+    this.indexes = new Map(); // end → Promise of a parsed index line
+    this.segments = new Map(); // an index line's end → Promise of the appends before it
   }
 
+  /** The newest schema. */
+  get schema() {
+    return this.schemas[this.schemas.length - 1].schema;
+  }
+  /** The latest version: the number of appends. */
   get version() {
-    return this.latest ? this.latest.version : 0;
+    return this.st.version;
+  }
+  /** The end of the last record. Bytes after it are a torn append. */
+  get size() {
+    return this.st.size;
   }
 
-  async readHeader() {
-    const head = await this.blocks.read(0, Math.min(this.blocks.size, 1 << 16));
-    const nl = head.indexOf(10);
-    if (nl < 0 || dec.decode(head.subarray(0, 5)) !== "trak ") throw new FormatError("not a trak file", 0);
-    const ver = dec.decode(head.subarray(5, nl));
-    const m = /^(\d+)\.(\d+)$/.exec(ver);
-    if (!m) throw new FormatError(`bad version ${JSON.stringify(ver)}`, 5);
-    if (m[1] !== "1" || Number(m[2]) < 2) throw new UnsupportedVersionError(ver);
-    this.magic = `trak ${ver}`;
-    const tag = "##[ schema ]##";
-    const end = head.indexOf(10, nl + 1);
-    if (end < 0 || dec.decode(head.subarray(nl + 1, nl + 1 + tag.length)) !== tag) throw new FormatError("expected the schema header", nl + 1);
-    const vals = decodeVLQs(head, nl + 1 + tag.length, end, 0);
-    if (vals.length < 3 || vals[2] !== vals.length - 3) throw new FormatError("the schema header holds two lengths, then an extension count and its VLQs", nl + 1);
-    const textStart = end + 1;
-    if (vals[0] === 0 || vals[0] > this.blocks.size - textStart) throw new FormatError(`schema length ${vals[0]} runs past the end of the file`, nl + 1);
-    const text = await this.blocks.read(textStart, vals[0]);
-    if (text[text.length - 1] !== 10) throw new FormatError("the schema text must end with LF", textStart + text.length - 1);
-    this.schema = parseSchema(dec.decode(text));
-    this.schemaEnd = textStart + vals[0];
-    if (vals[1] === 0 || vals[1] > this.blocks.size - this.schemaEnd) throw new FormatError(`root append length ${vals[1]} runs past the end of the file`, nl + 1);
-    this.rootEnd = this.schemaEnd + vals[1];
+  async checkMagic() {
+    const head = dec.decode(await this.blocks.read(0, 64));
+    const nl = head.indexOf("\n");
+    if (nl < 0 || !head.startsWith("trak ")) throw new FormatError("not a trak file", 0);
+    const ver = head.slice(5, nl);
+    if (!/^\d+\.\d+$/.test(ver)) throw new FormatError(`bad version ${JSON.stringify(ver)}`, 5);
+    if (!ver.startsWith("2.") || nl + 1 !== FIRST) throw new UnsupportedVersionError(ver);
+    this.magic = head.slice(0, nl);
   }
 
-  /** Find the last valid footer at or before `size` (SPEC §8). */
-  async findLatest(size) {
-    this.latest = null;
-    this.size = this.schemaEnd;
-    let end = size;
-    while (end > this.schemaEnd) {
-      const lo = Math.max(this.schemaEnd, end - (1 << 16));
-      const data = await this.blocks.read(lo, end - lo);
-      let e = data.length;
-      let stop = false;
-      while (e > 0) {
-        if (data[e - 1] !== 10) {
-          e = data.lastIndexOf(10, e - 1) + 1;
-          continue;
-        }
-        const s = e >= 2 ? data.lastIndexOf(10, e - 2) + 1 : 0;
-        if (s === 0 && lo > this.schemaEnd) break;
-        if (data[s] === 61 && data[s + 1] === 61 && data[s + 2] === 91) {
-          try {
-            const ft = await this.validFooter(lo + e);
-            this.latest = ft;
-            this.size = ft.end;
-            return;
-          } catch {
-            // not a valid footer: keep looking
-          }
-        }
-        e = s;
-        if (s === 0) stop = true;
-      }
-      const first = data.indexOf(10);
-      if (stop || lo === this.schemaEnd || first < 0) break;
-      end = lo + first + 1;
-    }
-  }
+  // Records.
 
-  /** Re-read the source's size and find the latest version again. Returns true if it changed. */
-  async refresh() {
-    const before = this.latest?.end ?? 0;
-    const size = await this.blocks.source.refresh();
-    if (size === this.blocks.size) return false;
-    this.blocks.invalidateFrom(Math.min(size, this.blocks.size) - 1);
-    this.blocks.size = size;
-    await this.findLatest(size);
-    return (this.latest?.end ?? 0) !== before;
-  }
-
-  async validFooter(end) {
-    const ft = await this.footer(end);
-    await this.walkBody(ft);
-    if (ft.version === 1) {
-      if (ft.body !== this.schemaEnd || ft.end !== this.rootEnd) throw new FormatError("version 1 must follow the schema, with the length its header gives", ft.body);
-      return ft;
-    }
-    if (ft.body < this.rootEnd) throw new FormatError(`version ${ft.version} has no append before it`, ft.body);
-    const prev = await this.footer(ft.body);
-    if (prev.version !== ft.version - 1) throw new FormatError(`version ${ft.version} follows version ${prev.version}`, ft.start);
-    return ft;
-  }
-
-  /** Check a body's framing against its leaf lengths. */
-  async walkBody(ft) {
-    const body = await this.blocks.read(ft.body, ft.start - ft.body);
-    const enc = new TextEncoder();
-    const has = (pos, s) => {
-      const b = enc.encode(s);
-      for (let i = 0; i < b.length; i++) if (body[pos + i] !== b[i]) return false;
-      return true;
-    };
-    let pos = 0;
-    for (const p of ft.leaves) {
-      if (!p.present) continue;
-      if (p.field.block) {
-        if (!has(pos, `--[ ${p.rel} ]--\n`)) throw new FormatError(`body: expected --[ ${p.rel} ]--`, ft.body + pos);
-        pos = p.off + p.n;
-        const close = `\n--[ /${p.rel} ]--\n`;
-        if (!has(pos, close)) throw new FormatError(`body: expected the end of block ${p.rel}`, ft.body + pos);
-        pos += close.length;
-      } else {
-        if (!has(pos, `${p.rel}: `)) throw new FormatError(`body: expected ${p.rel}:`, ft.body + pos);
-        pos = p.off + p.n;
-        if (body[pos] !== 10) throw new FormatError(`body: expected LF after ${p.rel}`, ft.body + pos);
-        pos++;
-      }
-    }
-    return body;
-  }
-
-  /** The parsed footer of the append ending at `end`. */
-  footer(end) {
-    let p = this.cache.get(end);
-    if (p) return p;
-    p = this.readFooter(end);
-    this.cache.set(end, p);
-    p.catch(() => this.cache.delete(end));
-    if (this.cache.size > 100_000) {
-      for (const k of [...this.cache.keys()].slice(0, 20_000)) this.cache.delete(k);
+  cached(map, max, key, load) {
+    let p = map.get(key);
+    if (!p) {
+      p = load();
+      map.set(key, p);
+      p.catch?.(() => map.delete(key));
+      if (map.size > max) for (const k of [...map.keys()].slice(0, max >> 2)) map.delete(k);
     }
     return p;
   }
 
-  async readFooter(end) {
-    if (end <= this.schemaEnd) throw new FormatError("no append ends here", end);
-    const [start, line] = await this.blocks.lineBefore(end, this.schemaEnd);
-    if (line[line.length - 1] !== 10) throw new FormatError("no append ends here", end);
-    return parseFooter(line, 0, line.length, end, this.schema, this.schemaEnd);
+  async rawRecord(end) {
+    if (end <= FIRST) throw new FormatError("no record ends here", end);
+    const [, line] = await this.blocks.lineBefore(end, FIRST, 1 << 28);
+    return parseLine(line, end);
   }
 
-  async resolve(ref) {
-    const ft = await this.footer(ref.end);
-    if (ref.i > ft.nodes.length) throw new FormatError(`no node ${ref.i} in a footer of ${ft.nodes.length} nodes`, ft.start);
-    return [ft.nodes[ref.i - 1], ft];
+  /** The append ending at `end`, laid out. */
+  record(end) {
+    return this.cached(this.records, 100_000, end, async () => {
+      const r = await this.rawRecord(end);
+      if (r.kind !== "append") throw new FormatError("no append ends here", end);
+      return layout(r, schemaAt(this.schemas, r.start).schema);
+    });
   }
 
-  async base(n) {
-    const [b] = await this.resolve(n.base);
-    if (!b.full || b.kind !== n.kind || b.typ !== n.typ) throw new FormatError("a delta's base must be a full node of the same kind", n.base.end);
-    return b;
+  index(end) {
+    return this.cached(this.indexes, 400, end, async () => {
+      const r = await this.rawRecord(end);
+      if (r.kind !== "index") throw new FormatError("no index line ends here", end);
+      return parseIndex(r);
+    });
   }
 
-  /** Entry j of node n, following a delta to its base. */
-  async entryAt(n, j) {
-    const e = written(n, j);
-    if (e || n.full) return e ?? { count: 0, ptr: NONE };
-    return written(await this.base(n), j) ?? { count: 0, ptr: NONE };
-  }
-
-  /** Every entry of n, at least `min`. */
-  async entriesOf(n, min = 0) {
-    let out;
-    if (n.full) out = [...n.entries];
-    else {
-      out = [...(await this.base(n)).entries];
-      n.bits.forEach((j, k) => {
-        while (out.length <= j) out.push({ count: 0, ptr: NONE });
-        out[j] = n.entries[k];
-      });
+  /**
+   * The records from `end` back to `floor`, newest first, stopping after one that
+   * `stop` holds for. Reads ahead in growing pieces, past bodies it doesn't need.
+   */
+  async back(end, floor, stop = () => false) {
+    const out = [];
+    let lo = end;
+    let hi = end;
+    let buf = null;
+    let size = 1 << 16;
+    while (end > floor) {
+      let from = -1;
+      for (;;) {
+        if (buf && end > lo && end <= hi) {
+          const i = end - lo < 2 ? -1 : buf.lastIndexOf(10, end - lo - 2);
+          if (i >= 0 || lo <= FIRST) {
+            from = i + 1;
+            break;
+          }
+          size *= 2; // the line starts before the piece
+        }
+        lo = Math.max(FIRST, end - size);
+        hi = end;
+        buf = await this.blocks.read(lo, hi - lo);
+        if (size < 1 << 21) size *= 2;
+      }
+      const r = parseLine(buf.subarray(from, end - lo), end);
+      out.push(r);
+      if (stop(r)) break;
+      end = r.start;
     }
-    while (out.length < min) out.push({ count: 0, ptr: NONE });
     return out;
   }
 
-  /** The footer of version v. */
-  async footerAt(v) {
-    if (!this.latest || v < 1 || v > this.latest.version) throw new NotFoundError(`version ${v} of ${this.version}`);
-    if (v === 1) return this.footer(this.rootEnd);
-    let cur = this.latest;
-    while (cur.version > v) cur = await this.footer(jump(cur.version) >= v && cur.vjump ? cur.vjump : cur.body);
-    return cur;
-  }
+  // Schemas.
 
-  /** The first version written at or after ms, or 0. */
-  async versionAt(ms) {
-    if (!this.latest || this.latest.ms < ms) return 0;
-    let cur = this.latest;
-    while (cur.version > 1) {
-      if (cur.vjump) {
-        const j = await this.footer(cur.vjump);
-        if (j.ms >= ms) {
-          cur = j;
-          continue;
-        }
+  /** `known` with the schemas after it, up to the one whose line ends at `end`. */
+  async loadSchemas(known, end) {
+    const out = [...known];
+    const chain = [];
+    const last = known[known.length - 1]?.end ?? 0;
+    while (end > last) {
+      const r = await this.rawRecord(end);
+      if (r.kind !== "schema" || r.vals.length !== 1 || (r.vals[0] === 0) !== (r.start === FIRST) || r.vals[0] > r.start - FIRST) {
+        throw new FormatError("expected a schema line here", end);
       }
-      const prev = await this.footer(cur.body);
-      if (prev.ms < ms) break;
-      cur = prev;
+      chain.push(r);
+      end = r.vals[0] === 0 ? 0 : r.start - (r.vals[0] - 1);
     }
-    return cur.version;
+    if (end !== last) throw new FormatError("the schemas don't follow each other", end);
+    for (const r of chain.reverse()) {
+      const text = dec.decode(await this.blocks.read(r.start, r.footer - r.start));
+      if (!text.endsWith("\n")) throw new FormatError("the schema text must end with LF", r.footer);
+      const schema = parseSchema(text);
+      if (out.length) schema.extend(out[out.length - 1].schema);
+      out.push({ start: r.start, end: r.end, schema });
+    }
+    return out;
   }
 
-  /** Describe the append ending at end: { version, path, ms, stamp, start, footer, end }. */
-  async appendEndingAt(end) {
-    return info(await this.footer(end));
+  // Finding the end (SPEC §7).
+
+  /** Move up to the last valid record at or before `size`. */
+  async advance(size) {
+    const floor = this.st?.size ?? FIRST;
+    let chunk = 1 << 16;
+    let first = null;
+    for (let end = size; end > floor; ) {
+      const lo = Math.max(end - chunk, floor);
+      const data = await this.blocks.read(lo, end - lo);
+      let e = data.lastIndexOf(10) + 1;
+      while (e > 0) {
+        const s = e < 2 ? 0 : data.lastIndexOf(10, e - 2) + 1;
+        if (s === 0 && lo > floor) break; // the line may start before this piece
+        if ((data[s] === 61 || data[s] === 35) && data[s + 1] === data[s] && data[s + 2] === 91) {
+          try {
+            return await this.moveTo(lo + e);
+          } catch (err) {
+            if (!(err instanceof Error) || !/Format|Schema|NotFound|Unsupported/.test(err.name)) throw err; // the source failed
+            first ??= err;
+          }
+        }
+        e = s;
+      }
+      if (e === data.length && lo > floor) chunk *= 4;
+      else end = lo + e;
+    }
+    if (!this.st && first) throw first;
   }
 
-  async appendAt(v) {
-    return info(await this.footerAt(v));
+  /** Make the record ending at `end` the last one, or throw and change nothing. */
+  async moveTo(end) {
+    const recs = await this.back(end, this.st?.size ?? FIRST, (r) => r.kind === "index");
+    let schemas = this.schemas;
+    let st = this.st;
+    let tree = null;
+    if (recs[recs.length - 1].kind === "index") {
+      tree = parseIndex(recs.pop());
+      const [before] = (await this.back(tree.start, FIRST, (r) => r.kind !== "schema")).slice(-1);
+      if (before?.kind !== "append" || before.version !== tree.version || before.ms !== tree.ms) {
+        throw new FormatError(`the index line doesn't follow version ${tree.version}`, tree.start);
+      }
+      schemas = await this.loadSchemas(schemas, tree.schema);
+      this.indexes.set(tree.end, Promise.resolve(tree));
+      st = new State(tree, tree.end);
+    } else if (!st) {
+      if (recs[recs.length - 1].kind !== "schema") throw new FormatError("the file must start with its schema", FIRST);
+      st = new State(null, FIRST);
+    } else {
+      // Views may be reading the state: change a copy.
+      const c = new State(st.tree, st.size);
+      c.recent = [...st.recent];
+      for (const [k, t] of st.tail) c.tail.set(k, { base: t.base, ends: [...t.ends], marks: [...t.marks] });
+      st = c;
+    }
+    recs.reverse();
+    // Read what the checks need from the index at once, rather than list by list.
+    const lists = new Set(recs.filter((r) => r.kind === "append").map((r) => splitItem(r.path)?.[0]));
+    if (st.tree) {
+      const root = schemas[schemas.length - 1].schema.root;
+      await Promise.all([...lists].map((l) => l && !st.tail.has(l) && this.findList(st, root, l).catch(() => {})));
+    }
+    for (const r of recs) {
+      if (r.start !== st.size) throw new FormatError("a gap before this record", r.start);
+      if (r.kind === "schema") schemas = await this.loadSchemas(schemas, r.end);
+      else await this.apply(st, r, schemas);
+      st.size = r.end;
+    }
+    const last = recs[recs.length - 1];
+    if (last?.kind === "append") checkBody(last, await this.blocks.read(last.start, last.footer - last.start));
+    for (const r of recs) if (r.kind === "append") this.records.set(r.end, Promise.resolve(r));
+    this.schemas = schemas;
+    this.st = st;
   }
 
-  async root(v = this.version) {
-    return this.rootOf(await this.footerAt(v));
+  async apply(st, r, schemas) {
+    const bad = (msg) => new FormatError(msg, r.footer);
+    if (r.version !== st.version + 1) throw bad(`version ${r.version} follows version ${st.version}`);
+    if (st.version > 0 && r.ms < st.ms) throw bad("its time is before the last append's");
+    const { schema } = schemaAt(schemas, r.start);
+    layout(r, schema);
+    let t = st.tail.get(r.list);
+    const entry = !t || r.op !== "added" ? await this.findList(st, schema.root, r.list) : null;
+    t ??= { base: entry.count, ends: [], marks: [] };
+    const count = t.base + t.ends.length;
+    if (r.op === "added") {
+      if (r.m !== count) throw bad(`the next item of ${r.list} is ${count}, not ${r.m}`);
+      t.ends.push(r.end);
+    } else {
+      if (r.m >= count) throw bad(`${r.list} has no item ${r.m}`);
+      const gone = (await this.removedItems(entry.marks, t.marks, st.size)).includes(r.m);
+      if (gone === (r.op === "removed")) throw bad(`${r.path} was already ${r.op}`);
+      t.marks.push({ m: r.m, end: r.end });
+    }
+    st.tail.set(r.list, t);
+    st.recent.push(r);
   }
 
-  rootOf(ft) {
-    return new TObject(this, this.schema.root, "", { end: ft.end, i: 1 }, this.rootEnd, "", ft.version);
+  /** Look for new appends. Returns true if there are any. */
+  async refresh() {
+    const before = this.version;
+    const size = await this.blocks.source.refresh();
+    if (size === this.blocks.size) return false;
+    this.blocks.invalidateFrom(Math.min(size, this.blocks.size) - 1);
+    this.blocks.size = size;
+    await this.advance(size);
+    return this.version !== before;
+  }
+
+  // The index.
+
+  async node(ref, kind) {
+    const x = await this.index(ref.end);
+    const n = x.nodes[ref.i - 1];
+    if (n?.kind !== kind) throw new FormatError(`index: a pointer to the wrong node ${ref.i}`, x.start);
+    return n;
+  }
+
+  async slotAt(node, slot) {
+    if (!node) return EMPTY;
+    return (await this.node(node, "object")).slots.find((e) => e.slot === slot) ?? EMPTY;
+  }
+
+  /** The items of the page holding item m of an entry. */
+  async page(e, m) {
+    if (e.count === 1) return [e.one];
+    const missing = (r) => new FormatError(`index: item ${m} is missing`, r.end);
+    let r = e.root;
+    for (let h = levels(e.count) - 1; h > 0; h--) {
+      const kid = (await this.node(r, "branch")).kids[Math.floor(m / FANOUT ** h) % FANOUT];
+      if (!kid) throw missing(r);
+      r = kid.node;
+    }
+    const { items } = await this.node(r, "page");
+    if (m % FANOUT >= items.length) throw missing(r);
+    return items;
+  }
+
+  /** How many items of an entry end at or before pos. */
+  async countBefore(e, pos) {
+    if (e.count <= 1) return e.count && e.one.end <= pos ? 1 : 0;
+    let n = 0;
+    let r = e.root;
+    for (let h = levels(e.count) - 1; h > 0; h--) {
+      const { kids } = await this.node(r, "branch");
+      const j = firstWhere(kids.length, (i) => kids[i].first > pos) - 1;
+      if (j < 0) return n;
+      n += j * FANOUT ** h;
+      r = kids[j].node;
+    }
+    const { items } = await this.node(r, "page");
+    return n + firstWhere(items.length, (i) => items[i].end > pos);
+  }
+
+  /** The numbers of the items removed as of pos, sorted. */
+  async removedItems(indexed, tail, pos) {
+    const runs = [tail];
+    for (let r = indexed; r; ) {
+      const n = await this.node(r, "marks");
+      if (n.prev && (n.prev.end > r.end || (n.prev.end === r.end && n.prev.i >= r.i))) throw new FormatError("index: removals point forward", r.end);
+      runs.push(n.marks);
+      r = n.prev;
+    }
+    const odd = new Set();
+    for (const run of runs) for (const k of run) if (k.end <= pos && !odd.delete(k.m)) odd.add(k.m);
+    return [...odd].sort((a, b) => a - b);
+  }
+
+  /** A list's entry in the index, checking that every item on the way to it exists. */
+  async findList(st, root, list) {
+    let type = root;
+    let node = st.tree?.root ?? null;
+    const segs = list.split(".");
+    let rel = "";
+    for (let i = 0; i < segs.length; i++) {
+      rel += segs[i];
+      const slot = type.slot(rel);
+      if (slot < 0) {
+        rel += ".";
+        continue;
+      }
+      const e = await this.slotAt(node, slot);
+      if (i === segs.length - 1) return e;
+      const path = segs.slice(0, i + 1).join(".");
+      i++;
+      const m = isIndex(segs[i]) ? Number(segs[i]) : -1;
+      node = null;
+      if (m >= 0 && m < e.count) node = (await this.page(e, m))[m % FANOUT].node;
+      else {
+        const t = st.tail.get(path);
+        if (m < 0 || !t || m >= t.base + t.ends.length) throw new NotFoundError(`${path} has no item ${segs[i]}`);
+      }
+      type = type.lists[slot].field.item.type;
+      if (!type) throw new NotFoundError(`${path} holds values, not objects`);
+      rel = "";
+    }
+    throw new NotFoundError(`${list} is not a list`);
+  }
+
+  // Moments.
+
+  /** The appends between the index line before x and x, oldest first. */
+  segment(x) {
+    return this.cached(this.segments, 64, x.end, async () => {
+      const out = (await this.back(x.start, Math.max(x.prev, FIRST))).filter((r) => r.kind === "append").reverse();
+      if (out[out.length - 1]?.version !== x.version) throw new FormatError(`the index line doesn't follow version ${x.version}`, x.start);
+      return out;
+    });
+  }
+
+  /** The earliest index line at or before x that ok holds for; it holds for x. */
+  async firstIndex(x, ok) {
+    while (x.prev) {
+      let p = await this.index(x.prev);
+      if (!ok(p)) break;
+      x = p;
+      while (x.jump && ok((p = await this.index(x.jump)))) x = p;
+    }
+    return x;
+  }
+
+  /** A run of appends in file order that holds version v. */
+  async around(v) {
+    const { recent, tree } = this.st;
+    if (recent.length && v >= recent[0].version && v <= recent[recent.length - 1].version) return recent;
+    if (!(v >= 1) || !tree || v > tree.version) throw new NotFoundError(`version ${v} of ${this.version}`);
+    return this.segment(await this.firstIndex(tree, (x) => x.version >= v));
+  }
+
+  /**
+   * The append that made version v, laid out: { version, path, op, ms, stamp, start,
+   * footer, end, leaves }.
+   */
+  async append(v) {
+    const run = await this.around(v);
+    return this.record(run[v - run[0].version].end);
+  }
+
+  /** The last version written at or before ms, 0 if there is none. */
+  async versionAsOf(ms) {
+    let { recent: run, tree } = this.st;
+    if (!run.length || run[0].ms > ms) {
+      if (!tree) return 0;
+      if (tree.ms <= ms) return tree.version;
+      run = await this.segment(await this.firstIndex(tree, (x) => x.ms > ms));
+    }
+    return run[0].version - 1 + firstWhere(run.length, (i) => run[i].ms > ms);
+  }
+
+  /** The appends of versions after < v ≤ upTo, in order. */
+  async changes(after, upTo) {
+    const out = [];
+    for (let v = after + 1; v <= Math.min(upTo, this.version); v = out[out.length - 1].version + 1) {
+      const run = await this.around(v);
+      out.push(...run.slice(v - run[0].version, upTo - run[0].version + 1));
+    }
+    return out;
+  }
+
+  /** The nearest version after v (dir 1) or before it (dir -1) that changed something under a path, or 0. */
+  async nextChange(v, dir, under = "") {
+    const hit = (r) => !under || r.path === under || r.path.startsWith(`${under}.`);
+    for (v += dir; v >= 1 && v <= this.version; ) {
+      const run = await this.around(v);
+      const first = run[0].version;
+      const last = run[run.length - 1].version;
+      for (; v >= first && v <= last; v += dir) if (hit(run[v - first])) return v;
+    }
+    return 0;
+  }
+
+  /** The tree at version v. Version 0 is the empty file. */
+  async view(v = this.version) {
+    const st = this.st;
+    if (v === st.version) return new TView(this, st, st.size, st.last, this.schema);
+    if (v === 0) return new TView(this, st, FIRST, null, schemaAt(this.schemas, FIRST).schema);
+    const run = await this.around(v);
+    const r = run[v - run[0].version];
+    return new TView(this, st, r.end, r, schemaAt(this.schemas, r.end).schema);
+  }
+
+  async root(v) {
+    return (await this.view(v)).root();
   }
 
   /** Resolve a path at version v: a TObject, TList or TLeaf. */
-  async get(path, v = this.version) {
+  async get(path, v) {
     return (await this.root(v)).get(path);
   }
 }
 
-function info(ft) {
-  return { version: ft.version, path: ft.path, ms: ft.ms, stamp: ft.stamp, start: ft.body, footer: ft.start, end: ft.end };
+/** The schema in force at pos. */
+function schemaAt(all, pos) {
+  let i = all.length - 1;
+  while (i > 0 && all[i].end > pos) i--;
+  return all[i];
 }
 
-/** One object of the tree at some version: the root, an item or a nested object. */
-export class TObject {
-  constructor(file, type, path, node, leaves, prefix, version) {
+/** The whole tree at one moment. */
+export class TView {
+  constructor(file, st, pos, last, defaults) {
     this.file = file;
+    this.st = st;
+    this.pos = pos; // items whose append ends after it aren't there yet
+    this.version = last?.version ?? 0;
+    this.ms = last?.ms ?? 0;
+    this.schema = file.schema;
+    this.defaults = defaults; // the schema whose defaults apply
+  }
+  root() {
+    return new TObject(this, this.schema.root, "", { type: this.schema.root, end: 0, node: this.st.tree?.root ?? null, removed: false }, "");
+  }
+  get(path) {
+    return this.root().get(path);
+  }
+}
+
+/** One object of a view: the root, an item, or a nested object. */
+export class TObject {
+  constructor(view, type, path, item, prefix) {
+    this.view = view;
+    this.file = view.file;
     this.type = type;
     this.path = path;
-    this.node = node; // NONE for a nested object whose lists never changed
-    this.leavesAt = leaves; // end of the append holding the leaves; 0: find the root's
-    this.prefix = prefix;
-    this.version = version;
+    this.item = item; // what it is, or is nested in: { type, end, node, removed }
+    this.prefix = prefix; // its path inside that, with a trailing dot
+  }
+
+  get removed() {
+    return this.item.removed;
   }
 
   child(name) {
     return this.path ? `${this.path}.${name}` : name;
   }
 
-  describe() {
-    return this.path || this.type.name;
-  }
-
-  /** The object's version count. */
-  async k() {
-    if (isNone(this.node)) return 0;
-    const [n, ft] = await this.file.resolve(this.node);
-    return n.kind === NodeKind.root ? ft.version - 1 : n.k;
-  }
-
-  /** The append that wrote this version of the object. */
-  async written() {
-    if (isNone(this.node)) return this.created();
-    return this.file.appendEndingAt(this.node.end);
-  }
-
-  /** The append holding the object's leaves. */
+  /** The append that wrote the object, or null for the root. */
   async created() {
-    return this.file.appendEndingAt(await this.leavesEnd());
+    return this.item.end ? this.file.record(this.item.end) : null;
   }
 
-  async leavesEnd() {
-    if (!this.leavesAt) this.leavesAt = (await this.file.footerAt(1)).end;
-    return this.leavesAt;
-  }
-
-  /** Version k of this object. */
-  async at(k) {
-    const cur = await this.k();
-    if (k < 0 || k > cur) throw new NotFoundError(`version ${k} of ${this.describe()}, which has ${cur + 1}`);
-    if (isNone(this.node)) return this;
-    let [n, ft] = await this.file.resolve(this.node);
-    if (n.kind === NodeKind.root) return this.file.root(k + 1);
-    let r = this.node;
-    while (n.k > k) {
-      const next = n.k > 0 && jump(n.k) >= k && !isNone(n.jump) ? n.jump : n.prev;
-      if (isNone(next)) throw new FormatError(`${this.describe()} has no version ${k}`, ft.start);
-      r = next;
-      [n, ft] = await this.file.resolve(r);
-    }
-    return new TObject(this.file, this.type, this.path, r, this.leavesAt, this.prefix, ft.version);
-  }
-
-  /** Resolve a path relative to this object. Negative item numbers count from the end. */
+  /** Resolve a path from this object. Negative item numbers count from the end. */
   async get(path) {
     let cur = this;
     for (const seg of path ? path.split(".") : []) {
@@ -322,7 +533,7 @@ export class TObject {
       else if (cur instanceof TList) {
         if (!/^-?\d+$/.test(seg)) throw new NotFoundError(`${cur.path} needs an item number, not ${JSON.stringify(seg)}`);
         cur = await cur.item(Number(seg));
-      } else throw new NotFoundError(`${path} goes past a leaf`);
+      } else throw new NotFoundError(`${path} goes past a value`);
     }
     return cur;
   }
@@ -330,147 +541,160 @@ export class TObject {
   /** The named field: a TLeaf, TObject or TList. */
   async field(name) {
     const f = this.type.field(name);
-    if (!f) throw new NotFoundError(`${this.describe()} has no field ${name}`);
-    if (f.isLeaf) return this.leaf(name);
+    if (!f) throw new NotFoundError(`${this.path || this.type.name} has no field ${name}`);
     if (f.kind === Kind.object) return this.nested(f);
-    return this.list(name);
+    if (f.kind === Kind.list) return this.list(name);
+    return this.leafOf(await this.created(), f, name);
   }
 
-  async nested(f) {
-    let node = NONE;
-    if (f.type.events && !isNone(this.node)) node = (await this.slotEntry(f.name)).ptr;
-    return new TObject(this.file, f.type, this.child(f.name), node, this.leavesAt, `${this.prefix}${f.name}.`, this.version);
-  }
-
-  async slotEntry(name) {
-    if (isNone(this.node)) return { count: 0, ptr: NONE };
-    const [n] = await this.file.resolve(this.node);
-    return this.file.entryAt(n, this.type.slot(name));
+  nested(f) {
+    return new TObject(this.view, f.type, this.child(f.name), this.item, `${this.prefix}${f.name}.`);
   }
 
   async list(name) {
-    const f = this.type.field(name);
-    if (!f || f.kind !== Kind.event) throw new NotFoundError(`${this.describe()} has no event list ${name}`);
-    const e = await this.slotEntry(name);
-    return new TList(this.file, f, this.child(name), e.count, e.ptr, this.version);
+    const { file, view } = this;
+    const field = this.type.field(name);
+    if (field?.kind !== Kind.list) throw new NotFoundError(`${this.path || this.type.name} has no list ${name}`);
+    const path = this.child(name);
+    const e = await file.slotAt(this.item.node, this.item.type.slot(this.prefix + name));
+    const tree = view.st.tree;
+    const indexed = tree && view.pos < tree.start ? await file.countBefore(e, view.pos) : e.count;
+    const t = view.st.tail.get(path);
+    const ends = t ? t.ends.slice(0, firstWhere(t.ends.length, (i) => t.ends[i] > view.pos)) : [];
+    return new TList(view, field, path, e, indexed, ends, await file.removedItems(e.marks, t?.marks ?? [], view.pos));
   }
 
-  /** Every slot: event lists and nested objects with lists, in schema order. */
-  async slots() {
-    return Promise.all(this.type.slots.map((f) => (f.kind === Kind.event ? this.list(f.name) : this.nested(f))));
-  }
-
-  async leafFooter() {
-    return this.file.footer(await this.leavesEnd());
-  }
-
-  /** A plain leaf; name may be dotted through nested objects. */
-  async leaf(name) {
-    const ft = await this.leafFooter();
-    const rel = this.prefix + name;
-    const p = ft.leaves.find((x) => x.rel === rel);
-    if (p) return new TLeaf(this.file, p.field, this.child(name), p.present, ft.body + p.off, p.n, ft);
-    if (this.type.field(name.split(".")[0])) return new TLeaf(this.file, null, this.child(name), false, 0, 0, ft);
-    throw new NotFoundError(`${this.describe()} has no leaf ${name}`);
+  /** A plain leaf at `rel` from here, in the append that holds the object. */
+  leafOf(r, f, rel) {
+    const full = this.prefix + rel;
+    const path = this.child(rel);
+    const p = r.leaves.find((x) => x.rel === full);
+    if (p?.present) return new TLeaf(this.file, f, path, r, r.start + p.off, p.n);
+    if (p) return new TLeaf(this.file, f, path, r, 0, 0, p.field.hasDefault ? p.field.default : null);
+    // The append is older than the field, or the field's object is absent.
+    const gone = r.gone.some((g) => full.startsWith(g));
+    return new TLeaf(this.file, f, path, r, 0, 0, !gone && f.hasDefault ? f.default : null);
   }
 
   /** Every plain leaf, nested objects' included, in schema order. */
   async leaves() {
-    const ft = await this.leafFooter();
-    return ft.leaves
-      .filter((p) => p.rel.startsWith(this.prefix))
-      .map((p) => new TLeaf(this.file, p.field, this.child(p.rel.slice(this.prefix.length)), p.present, ft.body + p.off, p.n, ft));
+    const r = await this.created();
+    const out = [];
+    const walk = (type, rel) => {
+      for (const f of type.fields) {
+        if (f.isLeaf) out.push(this.leafOf(r, f, rel + f.name));
+        else if (f.kind === Kind.object) walk(f.type, `${rel}${f.name}.`);
+      }
+    };
+    if (r) walk(this.type, "");
+    return out;
   }
 }
 
-/** One event list at some version. */
+/** One list of a view. */
 export class TList {
-  constructor(file, field, path, count, root, version) {
-    this.file = file;
+  constructor(view, field, path, entry, indexed, ends, removed) {
+    this.view = view;
+    this.file = view.file;
     this.field = field;
     this.path = path;
-    this.count = count;
-    this.root = root;
-    this.version = version;
+    this.entry = entry;
+    this.indexed = indexed; // how many of its items are in the index
+    this.ends = ends; // the items after the index
+    /** The numbers of the removed items, sorted. */
+    this.removed = removed;
   }
 
+  /** How many items were ever added. */
+  get count() {
+    return this.indexed + this.ends.length;
+  }
+
+  /** The number of items, without the removed ones. */
   get length() {
-    return this.count;
+    return this.count - this.removed.length;
   }
 
-  /** Item m: a TObject for object lists, a TLeaf for leaf lists. Negative m counts back. */
+  isRemoved(m) {
+    const i = this.before(m);
+    return this.removed[i] === m;
+  }
+
+  /** How many removed items come before item m. */
+  before(m) {
+    return firstWhere(this.removed.length, (i) => this.removed[i] >= m);
+  }
+
+  /** The number of the row-th item that isn't removed. */
+  number(row) {
+    return row + firstWhere(this.removed.length, (i) => this.removed[i] - i > row);
+  }
+
+  /** Item m, a TObject or TLeaf, removed or not. A negative m counts back over those that aren't. */
   async item(m) {
-    if (m < 0) m += this.count;
-    if (m < 0 || m >= this.count) throw new NotFoundError(`item ${m} of ${this.path}, which has ${this.count}`);
-    return this.itemAt(m, await this.itemRef(m));
+    const n = m < 0 ? (this.length + m < 0 ? -1 : this.number(this.length + m)) : m;
+    if (n < 0 || n >= this.count) throw new NotFoundError(`item ${m} of ${this.path}, which has ${m < 0 ? this.length : this.count}`);
+    return (await this.items([n]))[0];
   }
 
-  async itemAt(m, ref) {
-    const path = `${this.path}.${m}`;
-    const [n, ft] = await this.file.resolve(ref);
-    if (this.field.item.kind !== Kind.object) {
-      if (n.kind !== NodeKind.leafItem) throw new FormatError(`${path} should be a leaf item`, ft.start);
-      const p = ft.leaves[0];
-      return new TLeaf(this.file, p.field, path, true, ft.body + p.off, p.n, ft);
+  /** The items that aren't removed, rows lo ≤ i < hi. */
+  range(lo, hi) {
+    return this.items(Array.from({ length: Math.max(0, Math.min(hi, this.length) - lo) }, (_, i) => this.number(lo + i)));
+  }
+
+  /** Items lo ≤ m < hi, removed ones included. */
+  rangeAll(lo, hi) {
+    return this.items(Array.from({ length: Math.max(0, Math.min(hi, this.count) - lo) }, (_, i) => lo + i));
+  }
+
+  /** The items with the given numbers, read at once: one index page per 16 items. */
+  async items(ms) {
+    const pages = new Map();
+    for (const m of ms) {
+      const p = Math.floor(m / FANOUT);
+      if (m < this.indexed && !pages.has(p)) pages.set(p, this.file.page(this.entry, m));
     }
-    if (n.kind !== NodeKind.item) throw new FormatError(`${path} should be an item`, ft.start);
-    return new TObject(this.file, this.field.item.type, path, ref, n.leaves, "", this.version);
-  }
-
-  /** The trie node at level h (0 = bottom) holding item m. */
-  async trieRef(m, h) {
-    let r = this.root;
-    for (let lvl = depth(this.count) - 1; lvl > h; lvl--) {
-      const [n, ft] = await this.file.resolve(r);
-      if (n.kind !== NodeKind.trie) throw new FormatError(`expected a trie node for ${this.path}`, ft.start);
-      r = (await this.file.entryAt(n, Math.floor(m / 16 ** lvl) % 16)).ptr;
-      if (isNone(r)) throw new FormatError(`item ${m} of ${this.path} is missing`, ft.start);
-    }
-    return r;
-  }
-
-  async itemRef(m) {
-    const r = await this.trieRef(m, 0);
-    const [n, ft] = await this.file.resolve(r);
-    const e = await this.file.entryAt(n, m % 16);
-    if (isNone(e.ptr)) throw new FormatError(`item ${m} of ${this.path} is missing`, ft.start);
-    return e.ptr;
-  }
-
-  /** Items lo ≤ m < hi, read in parallel: one bottom trie node per 16 items. */
-  async range(lo, hi) {
-    hi = Math.min(hi, this.count);
-    if (hi <= lo) return [];
-    const chunks = [];
-    for (let c = Math.floor(lo / 16); c * 16 < hi; c++) chunks.push(c);
-    const parts = await Promise.all(
-      chunks.map(async (c) => {
-        const [n] = await this.file.resolve(await this.trieRef(c * 16, 0));
-        const es = await this.file.entriesOf(n, 16);
-        const ms = [];
-        for (let m = Math.max(lo, c * 16); m < Math.min(hi, c * 16 + 16); m++) ms.push(m);
-        return Promise.all(ms.map((m) => this.itemAt(m, es[m % 16].ptr)));
+    return Promise.all(
+      ms.map(async (m) => {
+        const path = `${this.path}.${m}`;
+        const e = m < this.indexed ? (await pages.get(Math.floor(m / FANOUT)))[m % FANOUT] : { end: this.ends[m - this.indexed], node: null };
+        const it = this.field.item;
+        if (it.kind === Kind.object) return new TObject(this.view, it.type, path, { type: it.type, end: e.end, node: e.node, removed: this.isRemoved(m) }, "");
+        const r = await this.file.record(e.end);
+        const p = r.leaves[0];
+        return new TLeaf(this.file, it, path, r, r.start + p.off, p.n);
       }),
     );
-    return parts.flat();
+  }
+
+  /** A list of values' current one: the latest that isn't removed, or the default. */
+  async current() {
+    if (this.length) return this.item(-1);
+    const f = this.view.defaults.field(this.path) ?? this.field;
+    return new TLeaf(this.file, this.field.item, this.path, null, 0, 0, f.hasDefault ? f.default : null);
   }
 }
 
-/** One leaf value in the file. */
+/** One value. */
 export class TLeaf {
-  constructor(file, field, path, present, off, len, footer) {
+  constructor(file, field, path, record, off, len, dflt) {
     this.file = file;
     this.field = field;
     this.path = path;
-    this.present = present;
+    /** The append that wrote it, or the one that left it out; null for a list's default. */
+    this.record = record;
     this.off = off;
-    this.len = len;
-    this.footer = footer; // the append that wrote it
+    this.dflt = dflt ?? null;
+    /** The value is the schema's default: nothing was written. */
+    this.isDefault = dflt != null;
+    this.present = dflt === undefined || dflt !== null;
+    this.len = dflt == null ? len : enc.encode(dflt).length;
   }
 
   /** The value's bytes, at most max of them. */
   async bytes(max = Infinity) {
     if (!this.present) return null;
+    if (this.isDefault) return enc.encode(this.dflt).subarray(0, max);
     return this.file.blocks.read(this.off, Math.min(this.len, max));
   }
 

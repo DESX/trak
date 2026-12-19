@@ -1,4 +1,4 @@
-// Letter VLQs (SPEC §4) and the jump function (SPEC §6).
+// Letter VLQs (SPEC §4) and the jump function (SPEC §5).
 
 import { FormatError } from "./errors.js";
 
@@ -50,11 +50,4 @@ export function jump(n) {
     if (t === r) return n - t;
     r -= t;
   }
-}
-
-/** The trie depth of a list of c items: the smallest h ≥ 1 with 16^h ≥ c. */
-export function depth(c) {
-  let h = 1;
-  for (let cap = 16; cap < c; cap *= 16) h++;
-  return h;
 }

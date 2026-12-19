@@ -1,7 +1,7 @@
 {
   "name": "trak-log",
-  "version": "1.2.0",
-  "description": "Reader for trak 1.2: one versioned tree in an append-only, human-readable file",
+  "version": "2.0.0",
+  "description": "Reader for trak 2.0: one tree with its whole history in an append-only, human-readable file",
   "license": "MIT",
   "type": "module",
   "private": true,

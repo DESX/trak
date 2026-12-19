@@ -57,6 +57,7 @@ export class LogView {
   async jump(v) {
     v = Math.max(1, Math.min(v, this.file.version));
     this.focus = v;
+    if (!this.file.version) return this.body.replaceChildren(h("div.ll.dim", {}, "No appends yet."));
     this.scroller.set(v - 1, true);
     await this.go(v, true);
   }
@@ -66,7 +67,7 @@ export class LogView {
     this.pos = v;
     const token = ++this.token;
     const last = Math.min(this.file.version, v + SHOWN - 1);
-    const fts = await Promise.all(Array.from({ length: last - v + 1 }, (_, i) => this.file.footerAt(v + i)));
+    const fts = await Promise.all(Array.from({ length: last - v + 1 }, (_, i) => this.file.append(v + i)));
     const blocks = await Promise.all(fts.map((ft) => this.append(ft)));
     if (token !== this.token) return;
     this.body.replaceChildren(...blocks);
@@ -84,8 +85,8 @@ export class LogView {
         const key = `${ft.version}:${p.rel}`;
         const full = this.unfolded.has(key);
         const n = full ? Math.min(p.n, 1 << 20) : Math.min(p.n, PREVIEW);
-        const text = new TextDecoder().decode(await blocks.read(ft.body + p.off, n));
-        if (!p.field.block) return h("div.ll", {}, `${p.rel}: `, h("span.lv", {}, text.split("\n")[0] + (p.n > n || text.includes("\n") ? " …" : "")));
+        const text = new TextDecoder().decode(await blocks.read(ft.start + p.off, n));
+        if (p.field.kind !== "text") return h("div.ll", {}, `${p.rel}: `, h("span.lv", {}, text.split("\n")[0] + (p.n > n || text.includes("\n") ? " …" : "")));
         const lines = text.split("\n");
         const folded = !full && (p.n > n || lines.length > 1);
         const toggle = () => {
@@ -100,17 +101,18 @@ export class LogView {
         ];
       }),
     );
-    const line = await blocks.read(ft.start, ft.end - ft.start - 1);
+    const line = await blocks.read(ft.footer, ft.end - ft.footer - 1);
     const text = new TextDecoder().decode(line);
     const close = text.indexOf(" ]==");
-    const isItem = ft.version > 1;
+    const sign = { added: "", removed: "-", restored: "+" }[ft.op];
     const head = h(
       "div.ll.footer",
       {},
-      "==[ ",
-      isItem ? h("a.path", { href: "#", onclick: (e) => (e.preventDefault(), this.app.openPath(ft.path)) }, ft.path) : ft.path,
-      text.slice(4 + ft.path.length, close + 4),
+      `==[ ${sign}`,
+      h("a.path", { href: "#", onclick: (e) => (e.preventDefault(), this.app.openPath(ft.path)) }, ft.path),
+      text.slice(4 + sign.length + ft.path.length, close + 4),
       h("span.vlqs", {}, text.slice(close + 4)),
+      sign ? h("span.op", {}, ft.op) : null,
     );
     return h(`div.append${ft.version === this.focus ? ".focus" : ""}`, { "data-v": ft.version }, parts.flat().filter(Boolean), head);
   }

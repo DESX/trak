@@ -31,6 +31,12 @@ for (const name of readdirSync(join(dir, "valid")).filter((n) => n.endsWith(".tr
       assert.equal(f.version, want.version);
       assert.equal(f.size, want.size);
       for (const [v, tree] of Object.entries(want.dumps)) assert.deepEqual(await dump(await f.root(Number(v))), tree, `version ${v}, blocks of ${blockSize}`);
+      for (const v of Object.keys(want.dumps)) {
+        const gone = [];
+        const root = await f.root(Number(v));
+        for (const { rel } of root.type.lists) for (const m of (await root.get(rel)).removed) gone.push(`${rel}.${m}`);
+        assert.deepEqual(gone, want.removed[v] ?? [], `removed at version ${v}`);
+      }
     }
   });
 }
