@@ -488,6 +488,9 @@ func TestSearch(t *testing.T) {
 	if got := find(Query{Text: "build 9", Before: 100}); !reflect.DeepEqual(got, []string{"builds.9.log+19"}) {
 		t.Errorf("found %v", got)
 	}
+	if got := find(Query{Text: "build 9", Before: 25}); !reflect.DeepEqual(got, []string{"builds.9.log+19"}) {
+		t.Errorf("found %v", got) // in a stretch before several index lines
+	}
 	if got := find(Query{Text: "user: "}); got != nil {
 		t.Errorf("found the framing: %v", got)
 	}

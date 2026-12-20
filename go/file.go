@@ -187,24 +187,34 @@ func (f *File) Size() int64 {
 
 func (f *File) read(off, n int64) ([]byte, error) {
 	b := make([]byte, n)
-	m, err := f.r.ReadAt(b, off)
-	if int64(m) == n {
-		return b, nil
+	if err := f.readInto(b, off); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+func (f *File) readInto(b []byte, off int64) error {
+	n, err := f.r.ReadAt(b, off)
+	if n == len(b) {
+		return nil
 	}
 	if err == nil || err == io.EOF {
 		err = io.ErrUnexpectedEOF
 	}
-	return nil, err
+	return err
 }
 
 // Records.
 
 // rawRecord reads and parses the line ending at end.
-func (f *File) rawRecord(end int64) (*record, error) {
+func (f *File) rawRecord(end int64) (*record, error) { return f.lineAt(end, 1<<10) }
+
+// lineAt is rawRecord with a guess of how long the line is.
+func (f *File) lineAt(end, guess int64) (*record, error) {
 	if end <= firstRecord {
 		return nil, formatErr(end, "no record ends here")
 	}
-	for n := int64(1 << 10); ; n *= 8 {
+	for n := guess; ; n *= 8 {
 		lo := max(end-n, firstRecord)
 		data, err := f.read(lo, end-lo)
 		if err != nil {
@@ -220,6 +230,37 @@ func (f *File) rawRecord(end int64) (*record, error) {
 			return nil, formatErr(end, "the line is too long")
 		}
 	}
+}
+
+// window reads lines from the end of the file back in large pieces, for walking
+// over many records.
+type window struct {
+	f  *File
+	lo int64
+	b  []byte
+}
+
+const windowSize = 256 << 10
+
+// rawRecord is File.rawRecord through the window.
+func (w *window) rawRecord(end int64) (*record, error) {
+	for try := 0; try < 2; try++ {
+		if n := end - w.lo; n > 0 && n <= int64(len(w.b)) && w.b[n-1] == '\n' {
+			if i := bytes.LastIndexByte(w.b[:n-1], '\n'); i >= 0 || w.lo == firstRecord {
+				return parseLine(w.b[i+1:n], end, firstRecord)
+			}
+		}
+		if end <= firstRecord || try > 0 {
+			break
+		}
+		lo := max(end-windowSize, firstRecord)
+		b, err := w.f.read(lo, end-lo)
+		if err != nil {
+			return nil, err
+		}
+		w.lo, w.b = lo, b
+	}
+	return w.f.rawRecord(end)
 }
 
 // record returns the append ending at end, with its leaves laid out.
@@ -245,7 +286,7 @@ func (f *File) index(end int64) (*index, error) {
 	if x, ok := lookup(f, &f.indexes, end); ok {
 		return x, nil
 	}
-	r, err := f.rawRecord(end)
+	r, err := f.lineAt(end, 16<<10) // most index lines are 8 to 11 KB
 	if err != nil {
 		return nil, err
 	}
@@ -370,7 +411,7 @@ func (f *File) advance(size int64) error {
 				break // the line may start before this chunk
 			}
 			if bytes.HasPrefix(data[s:e], []byte("==[ ")) || bytes.HasPrefix(data[s:e], []byte("##[ ")) {
-				if err = f.moveTo(lo + int64(e)); err == nil {
+				if err = f.moveTo(lo+int64(e), lo, data); err == nil {
 					return nil
 				}
 				if firstErr == nil {
@@ -392,8 +433,9 @@ func (f *File) advance(size int64) error {
 }
 
 // moveTo makes the record ending at end the last one, if it follows properly from
-// the state, or from an index line or the first schema. Callers hold mu.
-func (f *File) moveTo(end int64) (err error) {
+// the state, or from an index line or the first schema. data is what was already read, from lo
+// on. Callers hold mu.
+func (f *File) moveTo(end, lo int64, data []byte) (err error) {
 	floor := firstRecord
 	if f.st != nil {
 		floor = f.st.size
@@ -406,8 +448,9 @@ func (f *File) moveTo(end int64) (err error) {
 	}()
 	var recs []*record
 	var tree *index
+	win := &window{f: f, lo: lo, b: data}
 	for e := end; e > floor && tree == nil; {
-		r, err := f.rawRecord(e)
+		r, err := win.rawRecord(e)
 		if err != nil {
 			return err
 		}
@@ -447,7 +490,7 @@ func (f *File) moveTo(end int64) (err error) {
 	if err != nil {
 		if st == f.st { // rebuild what the failed records touched
 			f.st, f.schemas = nil, schemas
-			f.moveTo(floor)
+			f.moveTo(floor, 0, nil)
 		}
 		return err
 	}
@@ -645,8 +688,9 @@ func (f *File) segment(x *index) ([]Append, error) {
 	}
 	floor := max(x.prev, firstRecord)
 	var out []Append
+	win := &window{f: f}
 	for e := x.Start; e > floor; {
-		r, err := f.rawRecord(e)
+		r, err := win.rawRecord(e)
 		if err != nil {
 			return nil, err
 		}
@@ -839,7 +883,7 @@ func (f *File) damage(size int64) error {
 			continue
 		}
 		if r, err := parseLine(line, from+int64(at), firstRecord); err == nil && r.Start == from {
-			if err := f.moveTo(r.End); err != nil {
+			if err := f.moveTo(r.End, 0, nil); err != nil {
 				return err
 			}
 		}

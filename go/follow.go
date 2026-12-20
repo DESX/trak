@@ -3,7 +3,6 @@ package trak
 import (
 	"bytes"
 	"context"
-	"io"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -180,51 +179,99 @@ func (f *File) Search(ctx context.Context, q Query, fn func(Hit) bool) error {
 	if q.Before > 0 {
 		v = min(v, q.Before-1)
 	}
-	const most = 4 << 20
-	var buf []byte
-	for v > 0 {
-		run, err := f.around(v)
-		if err != nil {
+	if v == 0 {
+		return nil
+	}
+	st, run := f.now()
+	if len(run) > 0 && run[0].Version <= v {
+		if more, err := f.searchRun(ctx, run, v, q, want, fn); err != nil || !more {
 			return err
 		}
-		first := run[0].Version
-		run = run[:v-first+1]
-		// Read stretches of the file from the end.
-		for len(run) > 0 {
-			if err := ctx.Err(); err != nil {
+	}
+	// Then the stretch before each index line. Most don't hold the text, and
+	// their appends need no parsing.
+	var buf []byte
+	for x := st.tree; x != nil; {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var prev *index
+		floor, before := firstRecord, uint64(0)
+		if x.prev != 0 {
+			var err error
+			if prev, err = f.index(x.prev); err != nil {
 				return err
 			}
-			end := run[len(run)-1].End
-			i := len(run) - 1
-			for i > 0 && end-run[i-1].Start <= most {
-				i--
-			}
-			start := run[i].Start
-			if n := end - start; int64(cap(buf)) < n {
-				buf = make([]byte, n)
-			}
-			buf = buf[:end-start]
-			if n, err := f.r.ReadAt(buf, start); n < len(buf) {
-				if err == nil || err == io.EOF {
-					err = io.ErrUnexpectedEOF
+			floor, before = prev.End, prev.Version
+		}
+		if before < v {
+			found := true
+			if n := x.Start - floor; n > 0 && n <= 4*searchRead {
+				if int64(cap(buf)) < n {
+					buf = make([]byte, n+n/4)
 				}
-				return err
-			}
-			for j := len(run) - 1; j >= i; j-- {
-				a := run[j]
-				if !isUnder(a.Path, q.Under) {
-					continue
+				buf = buf[:n]
+				if err := f.readInto(buf, floor); err != nil {
+					return err
 				}
-				more, err := f.searchBody(a, buf[a.Start-start:a.Footer-start], want, q.Fold, fn)
-				if err != nil || !more {
+				if q.Fold {
+					foldCase(buf)
+				}
+				found = bytes.Contains(buf, want)
+			}
+			if found {
+				seg, err := f.segment(x)
+				if err != nil {
+					return err
+				}
+				if more, err := f.searchRun(ctx, seg, v, q, want, fn); err != nil || !more {
 					return err
 				}
 			}
-			run = run[:i]
 		}
-		v = first - 1
+		x = prev
 	}
 	return nil
+}
+
+// searchRead is about how much Search reads at a time.
+const searchRead = 4 << 20
+
+// searchRun searches the appends of run up to version v, last first. It reports
+// false once fn has.
+func (f *File) searchRun(ctx context.Context, run []Append, v uint64, q Query, want []byte, fn func(Hit) bool) (bool, error) {
+	run = run[:min(uint64(len(run)), v-run[0].Version+1)]
+	var buf []byte
+	for len(run) > 0 {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		end := run[len(run)-1].End
+		i := len(run) - 1
+		for i > 0 && end-run[i-1].Start <= searchRead {
+			i--
+		}
+		start := run[i].Start
+		if n := end - start; int64(cap(buf)) < n {
+			buf = make([]byte, n)
+		}
+		buf = buf[:end-start]
+		if err := f.readInto(buf, start); err != nil {
+			return false, err
+		}
+		for j := len(run) - 1; j >= i; j-- {
+			a := run[j]
+			if !isUnder(a.Path, q.Under) {
+				continue
+			}
+			more, err := f.searchBody(a, buf[a.Start-start:a.Footer-start], want, q.Fold, fn)
+			if err != nil || !more {
+				return false, err
+			}
+		}
+		run = run[:i]
+	}
+	return true, nil
 }
 
 func (f *File) searchBody(a Append, body, want []byte, fold bool, fn func(Hit) bool) (bool, error) {
