@@ -1,6 +1,7 @@
 package trak
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -493,6 +494,21 @@ func TestSearch(t *testing.T) {
 	}
 	if got := find(Query{Text: "user: "}); got != nil {
 		t.Errorf("found the framing: %v", got)
+	}
+}
+
+func TestFoldCase(t *testing.T) {
+	var b, want []byte
+	for i := 0; i < 256*3+5; i++ {
+		c := byte(i * 7)
+		b = append(b, c)
+		if c >= 'A' && c <= 'Z' {
+			c += 32
+		}
+		want = append(want, c)
+	}
+	if foldCase(b); !bytes.Equal(b, want) {
+		t.Errorf("got %q", b)
 	}
 }
 

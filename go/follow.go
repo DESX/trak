@@ -3,6 +3,7 @@ package trak
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -315,7 +316,18 @@ func (f *File) searchBody(a Append, body, want []byte, fold bool, fn func(Hit) b
 	return true, nil
 }
 
+// foldCase makes A to Z lower case, eight bytes at a time.
 func foldCase(b []byte) {
+	const ones = 0x0101010101010101
+	for ; len(b) >= 8; b = b[8:] {
+		x := binary.LittleEndian.Uint64(b)
+		low := x & (0x7f * ones)
+		// The top bit of each byte that is at least A and not above Z.
+		up := ((low + (0x80-'A')*ones) ^ (low + (0x7f-'Z')*ones)) &^ x & (0x80 * ones)
+		if up != 0 {
+			binary.LittleEndian.PutUint64(b, x|up>>2)
+		}
+	}
 	for i, c := range b {
 		if c >= 'A' && c <= 'Z' {
 			b[i] = c + 32
