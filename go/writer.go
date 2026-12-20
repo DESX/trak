@@ -414,6 +414,7 @@ func (w *Writer) Bulk(fn func() error) error {
 	}
 	if w.opt.Sync {
 		if serr := w.out.fh.Sync(); serr != nil {
+			w.fail(serr)
 			return serr
 		}
 	}

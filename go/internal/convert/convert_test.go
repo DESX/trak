@@ -1,7 +1,9 @@
 package convert
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -40,5 +42,22 @@ func TestConvert(t *testing.T) {
 		if !strings.Contains(string(b), want) || n == 0 {
 			t.Errorf("%s: %d appends, %s lacks %s", name, n, b, want)
 		}
+	}
+}
+
+func TestBlocks(t *testing.T) {
+	data := make([]byte, 3*blockSize+77)
+	for i := range data {
+		data[i] = byte(i * 31 >> 3)
+	}
+	c := &blocks{in: bytes.NewReader(data), size: int64(len(data))}
+	for _, r := range [][2]int{{3*blockSize + 70, 7}, {3*blockSize - 5, 10}, {blockSize - 1, blockSize}, {0, 3}, {10, 2 * blockSize}, {0, 0}} {
+		p := make([]byte, r[1])
+		if n, err := c.ReadAt(p, int64(r[0])); n != r[1] || err != nil || !bytes.Equal(p, data[r[0]:r[0]+r[1]]) {
+			t.Errorf("read of %d at %d: %d, %v", r[1], r[0], n, err)
+		}
+	}
+	if n, err := c.ReadAt(make([]byte, 10), int64(len(data)-4)); n != 4 || err != io.EOF {
+		t.Errorf("read past the end: %d, %v", n, err)
 	}
 }

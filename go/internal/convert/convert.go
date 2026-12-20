@@ -31,7 +31,7 @@ func File(old, name string) (uint64, error) {
 	if _, err := os.Stat(name); err == nil {
 		return 0, fmt.Errorf("%s exists", name)
 	}
-	r := &reader{in: in, size: st.Size()}
+	r := &reader{in: &blocks{in: in, size: st.Size()}, size: st.Size()}
 	if err := r.header(); err != nil {
 		return 0, err
 	}
@@ -59,6 +59,61 @@ func File(old, name string) (uint64, error) {
 		os.Remove(name)
 	}
 	return n, err
+}
+
+// blocks reads a file in large blocks and keeps the last two, so walking a
+// file back in small steps costs few reads.
+type blocks struct {
+	in   io.ReaderAt
+	size int64
+	kept [2]struct {
+		at int64
+		b  []byte
+	}
+	old int // the one to replace next
+}
+
+const blockSize = 1 << 20
+
+func (c *blocks) ReadAt(p []byte, off int64) (int, error) {
+	if len(p) > blockSize {
+		return c.in.ReadAt(p, off)
+	}
+	n := 0
+	for n < len(p) {
+		if off+int64(n) >= c.size {
+			return n, io.EOF
+		}
+		b, err := c.block((off + int64(n)) / blockSize * blockSize)
+		if err != nil {
+			return n, err
+		}
+		n += copy(p[n:], b[(off+int64(n))%blockSize:])
+	}
+	return n, nil
+}
+
+func (c *blocks) block(at int64) ([]byte, error) {
+	for i := range c.kept {
+		if k := &c.kept[i]; k.b != nil && k.at == at {
+			c.old = 1 - i
+			return k.b, nil
+		}
+	}
+	k := &c.kept[c.old]
+	c.old = 1 - c.old
+	if k.b == nil {
+		k.b = make([]byte, 0, blockSize)
+	}
+	k.at, k.b = at, k.b[:min(blockSize, c.size-at)]
+	if n, err := c.in.ReadAt(k.b, at); n < len(k.b) {
+		k.b = nil
+		if err == nil || err == io.EOF {
+			err = io.ErrUnexpectedEOF
+		}
+		return nil, err
+	}
+	return k.b, nil
 }
 
 type reader struct {
