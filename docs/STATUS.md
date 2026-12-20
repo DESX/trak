@@ -18,31 +18,76 @@ trak on branch `plateau-1`, 2026-12-19. The plan is Bittle's `docs/PLAN.md`, sec
 | 8. One global file | It can now outlive a release: the schema can be added to |
 | 9. Text search | `File.Search`, `trak search` |
 | Known issue 1, the header | The magic line, then the schema as written. Event lines as in 4. |
-| Known issue 2, going back | An index line every 1000 events or 1 MiB: 7,900 to 10,600 bytes per thousand events |
+| Known issue 2, going back | An index line every 1000 events or 1 MiB: 7,900 to 14,700 bytes per thousand events, more in larger files |
 
 Also done because Bittle needs it: reading from many goroutines while one writes, opening or creating with one call, several writes at once (`Bulk`), a clock that may step back, and refusing to cut a damaged file.
 
-Bittle's code as of today compiles against this library. Sophie's `docs/NEEDS.md` asks nothing of trak, and Bittle has no such file yet.
+Bittle's `docs/NEEDS.md` says nothing is open, and asks only to watch the cost of `Latest()`: it is 0.1 to 0.5 µs, so it can be called freely. Sophie's asks nothing of trak.
 
-## Checked
+## Run on 2026-12-19, and passed
 
-- Go: `vet`, a build for Windows, and all tests (about 4 s). One test writes random histories and compares every past version with a plain copy in memory, at four index spacings. Two tests also ran under the race detector, and the fuzzer ran for 3 seconds.
-- JS: the same conformance files as Go, and its own tests.
-- Viewer: each view was drawn once against a stand-in for the browser's page, on four files.
-- `trak convert`: the 1.2 conformance files, and a 4 MB log of 2,684 events.
+- **Go:** all tests (5 s), `vet`, and `vet` for Windows. One test writes random histories and compares every past version with a plain copy in memory.
+- **JS:** all 19 tests (1 s), on the same conformance files as Go.
+- **`trak convert` on real 1.2 files.** The two files in `~/trak-files` are 4.5 and 5.3 GB, too large for a 30-second run, so the copies are their first part, cut after a whole event. Both originals are untouched.
+  - 200 MB (162,544 events) and 60 MB (46,045 events) were converted. The complete state was read with the 1.2 library and with this one, and every value, path, version and time compared. They are the same: for the 200 MB file at five past versions and the latest, for the 60 MB one at the latest.
+  - 900 MB (708,580 events) converts in 16.5 s, to 835 MB. Its state wasn't compared.
+- **A 2.4 GB file** with 2,016,894 events, the largest generated within the limit. The generator was killed while writing, so the file also ended in a real torn write: the writer opened it and went on, and `trak check` then passed on the whole file in 20 s.
+- **The viewer in headless Chromium** on that file: its two tests pass, with no page errors and no blank rows. Screenshots of the tables, a block, a followed path and the history looked right.
 
-## Not sure
+## Measured
 
-- **The viewer hasn't been seen in a real browser since the change.** `viewer/test/e2e.test.js` is updated but wasn't run, nor were the screenshots in `docs/screenshots` retaken: they show 1.2.
-- **Nothing larger than 40 MB was tried.** The index is built to hold up at millions of rows, but the 5 GB timings in `bench/README.md` are for 1.2.
+On the 2.4 GB file, on this machine (4 cores, SSD) while it was busy with other work. *First* is a new process with the file dropped from the disk cache. *Again* is the same read repeated.
+
+| | First | Again |
+|---|---|---|
+| Open the file | 8 ms | 2 ms |
+| Append | | 0.003 to 0.005 ms |
+| Append with fsync | | 1.4 to 2.4 ms |
+| Current state: four settings and the newest of 250,918 turns | 11 ms | 0.01 ms |
+| A row at a past moment near the start (1%) | 75 to 80 ms | 0.01 ms |
+| The same in the middle (50%) | 72 to 81 ms | 0.01 ms |
+| The same near the end (99%) | 42 to 44 ms | 0.01 ms |
+| Number of sessions on a date, whole `trak get` command | 50 to 83 ms | |
+| 50 rows and the total count, now | 28 to 36 ms | 0.4 ms |
+| 50 rows and the total count, at the middle of the history (123,117 rows) | 90 to 93 ms | 0.4 ms |
+| Search, 100 hits of a common word | 9 ms | |
+| Search, a text that isn't there: the whole file | 8.8 s | 2.0 s |
+
+Appends are the median of 2,500, index lines included. The slowest took 3 to 11 ms without fsync. With fsync it was 32 ms in one run, and 1.2 s in another that ran just after a 2.4 GB copy.
+
+Bytes per thousand events: 74,900 for the event lines (75 each) and 14,700 for the index, which is 1.2% of the file.
+
+The viewer against the 1.2 viewer, on the same 900 MB of content, one after the other (slowest of each):
+
+| | 1.2 | 2.0 |
+|---|---|---|
+| Open | 43 ms | 93 ms |
+| Jump to a row | 79 ms | 71 ms |
+| Scroll a page | 34 ms | 45 ms |
+| Step through history | 14 ms | 56 ms |
+
+## Fixed while testing
+
+- The first read of a past moment made one small read per event, about 1000 of them, and took up to 225 ms. It now reads 256 KB at a time.
+- A search through the whole file took over 30 s. It now skips a stretch that doesn't hold the text without parsing its events.
+- `trak convert` did the same small reads: 900 MB didn't finish in 30 s.
+- A failed fsync at the end of `Bulk` now stops the writer, as it does after a single append. Found by reading; there is no test for it.
+
+## Still slow or not sure
+
+- **The viewer misses its own targets on the 2.4 GB file** (100 ms for a jump, 50 ms for a scroll or a step). Typical times are 48 to 60, 28 to 31 and 2 to 3 ms, but the slowest were 186 to 200, 77 to 91 and 292 to 426. The test was told to report the targets, not to fail on them. The machine was busy, so part of this is noise; the slower first step after a long jump is real.
+- **A search that finds nothing** reads the whole file: 2 s in memory, 9 s or more from disk.
+- **The 1.2 originals weren't converted whole.** Nothing above 2.4 GB was tried with 2.0.
 - **Windows** compiles and wasn't run.
-- **Many removals in one list.** Each reading of a list looks at all its removals. Thousands are fine; millions would be slow.
+- **Many removals in one list.** Each reading of a list looks at all its removals. Thousands should be fine; millions would be slow. Not measured.
+- **The installed Chromium is older than the one the viewer test asks for,** so the test needs `TRAK_CHROMIUM` set to it.
+- `docs/screenshots` still show 1.2, and the 5 GB timings in `bench/README.md` are for 1.2.
 
 ## Left out, and why
 
 - Reading 1.2 files directly: the converter is enough ([DECISIONS.md](DECISIONS.md) E1).
 - True deletion, and renaming or dropping a field: the plan leaves the first out, and the second would change old items.
-- A search index: the plan says a scan is fine. A 40 MB file takes 0.1 s.
+- A search index: the plan says a scan is fine. 2.4 GB takes 2 s from memory.
 - A search box in the viewer (E25).
 - A JS writer: nothing needs one.
 - The benchmark program for 1.2's writer policies: it measured what is gone.

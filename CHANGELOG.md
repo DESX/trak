@@ -31,7 +31,7 @@ A new format, trak 2.0. `trak convert` rewrites 1.2 files. See
 - **Each event's line** holds only its path, version, time and lengths: about 70 bytes, down
   from about 280 (reference) or 180 (delta) on the same kind of small log, and from more in
   large ones. The copied tree paths are gone.
-- **An index line** after 1000 events or 1 MiB takes their place, about 10,600 bytes per
+- **An index line** after 1000 events or 1 MiB takes their place, 8,000 to 15,000 bytes per
   thousand events.
 - **Type syntax**: `list(T)`, `opt(T)` and `text`, for `event T`, `T?` and `|str`.
 - The root holds only lists, and version 0 is the empty file.

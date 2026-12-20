@@ -291,6 +291,7 @@ What goes: the version jump, the extension count, and the copied path of tree no
 | 1.2, 5 MB and 5 GB logs | 180,000–510,000 | |
 | 2.0, 5 MB log | 68,000 | 7,900 |
 | 2.0, 40 MB log | 70,600 | 10,600 |
+| 2.0, 2.4 GB log | 74,900 | 14,700 |
 
 ## 5. Older files
 
