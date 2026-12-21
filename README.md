@@ -1,6 +1,30 @@
 # trak
 
-**trak is an append-only, human-readable file holding one tree of structured data and its whole history.** Every event adds to the end of the file, and the state at any past moment is a few small reads away. You can scroll, scan and grep the file. A program never mistakes content for structure, because every boundary comes from lengths.
+trak is an append-only, human-readable text file that holds one tree of structured data and its whole history. This repository has the format's [specification](SPEC.md), a Go library that reads and writes it, a JavaScript reader, a command-line tool and a browser viewer.
+
+> **This branch, `plateau-1`, is trak 2.0. `main` is trak 1.2,** a different file format. Neither reads the other's files; `trak convert` rewrites a 1.2 file as 2.0. 2.0 is not tagged or released, and its type syntax may still change.
+
+## Quick start
+
+You need Git and Go 1.22 or later. This builds the tool, writes a 5 MB synthetic log, and reads it:
+
+```sh
+git clone -b plateau-1 https://github.com/DESX/trak.git
+cd trak/go
+go build -o trak ./cmd/trak
+mkdir demo
+go run ./cmd/sophie-gen -q --size 5MB demo/demo.trak
+
+./trak check demo/demo.trak
+./trak get demo/demo.trak defaults
+./trak get demo/demo.trak defaults.model --at 100
+./trak search demo/demo.trak "syntax error" --max 3
+./trak serve demo
+```
+
+The last command prints an address. Open it in a browser, press **+**, choose "On the server…" and pick `demo.trak`. Ctrl-C stops it.
+
+## What a file looks like
 
 ```
 trak 2.0
@@ -32,45 +56,79 @@ Each `==[ … ]==` line names the item its event wrote, such as `builds.0.status
 
 After every 1000 events or so the file has an **index line**, which says where each item is. It repeats what the events already say, and makes three things fast in a file of any size: opening it, jumping to any row of any list, and going back to any moment.
 
-The format is specified in [SPEC.md](SPEC.md), and [docs/DECISIONS.md](docs/DECISIONS.md) records why it is as it is. Files in an older format: see [docs/MIGRATING.md](docs/MIGRATING.md).
+[docs/DECISIONS.md](docs/DECISIONS.md) records why the format is as it is, and [docs/EVENT_SIZE.md](docs/EVENT_SIZE.md) what each event costs in bytes.
 
-This repository holds:
+## With Bittle and Sophie
 
-- the spec
-- the Go library: writer, reader, subscriptions, search, and check
-- a JavaScript reader
-- `trak serve` and a browser viewer
-- `sophie-gen`, which writes synthetic logs of [Sophie](docs/sophie.md) of any size
+- [Bittle](https://github.com/DESX/bittle) is a kernel and engine for agent harnesses. Its engine keeps settings, sessions and turns in one trak file through the Go library.
+- [Sophie](https://github.com/DESX/sophie) is an application built on Bittle's engine. All its sessions and settings are in one trak file.
+
+trak depends on neither, and knows nothing about their schemas. `sophie-gen` writes synthetic logs in the shape of [an earlier Sophie design](docs/sophie.md), for tests.
 
 ## Go
 
+In a new folder:
+
 ```sh
-go get github.com/desx/trak/go
+go mod init example
+go get github.com/desx/trak/go@plateau-1
 ```
+
+Without `@plateau-1`, Go fetches the released 1.1. Save this as `main.go`, then `go run .`:
 
 ```go
-w, err := trak.OpenWriter("ci.trak", schema, nil) // opens it, or creates it
-if err != nil {
-	log.Fatal(err)
+package main
+
+import (
+	"fmt"
+	"log"
+
+	trak "github.com/desx/trak/go"
+)
+
+const schema = `
+root ci {
+  builds: list(build),
 }
-build, _ := w.Append("builds", map[string]any{"user": "ann", "log": "Compiling core..."})
-w.Append(build.Path+".status", "failed")
-w.Remove(build.Path)
 
-now := w.Latest()                                  // the state now
-then, _ := w.AsOf(time.Now().Add(-24 * time.Hour)) // the same, a day ago
-status, _ := then.Text("builds.-1.status")         // the last build's status, or its default
+object build {
+  user: str,
+  status: list(enum(running, ok, failed)) = running,
+  log: text,
+}
+`
 
-sub := w.Subscribe("builds", now.Version())
-events, _ := sub.Next(ctx) // blocks until something under builds changes
+func main() {
+	w, err := trak.OpenWriter("ci.trak", schema, nil) // opens the file, or creates it
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer w.Close()
+
+	build, err := w.Append("builds", map[string]any{"user": "ann", "log": "Compiling core..."})
+	if err != nil {
+		log.Fatal(err)
+	}
+	if _, err := w.Append(build.Path+".status", "failed"); err != nil {
+		log.Fatal(err)
+	}
+
+	before, err := w.At(build.Version) // the state right after the build was added
+	if err != nil {
+		log.Fatal(err)
+	}
+	was, _ := before.Text(build.Path + ".status")
+	is, _ := w.Latest().Text(build.Path + ".status")
+	fmt.Printf("%s was %s, is %s\n", build.Path, was, is) // builds.0 was running, is failed
+}
 ```
 
-The whole API is in [docs/INTERFACE.md](docs/INTERFACE.md).
+There is also `Remove`, `AsOf` for a time, `Subscribe` for what changes, and `Search`. The whole API is in [docs/INTERFACE.md](docs/INTERFACE.md).
 
 ## The CLI
 
 ```sh
-go install github.com/desx/trak/go/cmd/trak@latest
+go install github.com/desx/trak/go/cmd/trak@plateau-1
 ```
 
 | Command | Does |
@@ -98,11 +156,7 @@ const before = await f.get("sessions.12.turns", await f.versionAsOf(Date.now() -
 
 ## The viewer
 
-```sh
-trak serve ~/logs
-```
-
-Then open the address it prints.
+`trak serve DIR` prints the address to open. It has no login: by default only your own computer can reach it.
 
 - **Files.** A pane on the left lists the files you have opened, with their full paths; **+** opens one from the server or from your computer. The server's picker shows each file's description.
 - **Tabs.** The first tab is the root, as a tree. Right-click any list to open it as a **table**: one row per item, one column per leaf, nested objects as collapsible spanning headers. Or open it as a **tree** whose scrollbar steps through its items. An object's tree steps through the versions that changed it.
@@ -113,27 +167,34 @@ Every view has a URL. The viewer knows nothing about any schema: everything come
 
 The debug panel, the request counter at the bottom right, lists every byte range read.
 
-## Sophie logs at scale
+## What has been run
 
-```sh
-go run ./cmd/sophie-gen --size 5GB --seed 1 sophie.trak
-go run ./cmd/trak check sophie.trak
-```
+On 2026-12-19, on one Linux machine, with 2.0:
 
-Output depends only on `--size` and `--seed`. Generated files are test data and aren't committed.
+- The Go tests, the JavaScript tests, and `go vet` for Linux and Windows pass.
+- A generated file of 2.4 GB and 2 million events: written, reopened after a torn write, and checked whole. Cold, any past row took 42 to 81 ms; the current state took 11 ms.
+- The viewer's test passes in headless Chromium on that file. Its slowest jumps and steps miss the test's own speed targets.
+- `trak convert` on parts of two generated 1.2 files; the result was compared with what the 1.2 library reads.
 
-[viewer/test](viewer/test) times the viewer in headless Chromium on such files. [bench/README.md](bench/README.md) has the results for trak 1.2; 2.0 hasn't been measured at that size yet.
+Not run: Windows and macOS, the CI workflow on this branch (it runs for `main` and pull requests), other browsers, files over 2.4 GB, and the whole of a multi-gigabyte conversion. [docs/STATUS.md](docs/STATUS.md) has the numbers and the known weak spots. [bench/README.md](bench/README.md) is about 1.2.
 
 ## Tests
 
+From the repository's root:
+
 ```sh
-cd go && go test ./...                      # library, CLI, generator, conformance vectors
-cd js && npm test                           # the JS reader against the same vectors
-cd viewer/test && npm ci && npm test        # the viewer end to end, timing every target
+(cd go && go test ./...)      # library, CLI, converter, generator, conformance files
+(cd js && npm test)           # the JavaScript reader, against the same files; Node 18 or later
 ```
 
-The vectors in [conformance](conformance) are written by `go test -run TestVectors -update`.
+The viewer's test needs a Chromium that Playwright installs:
+
+```sh
+cd viewer/test && npm ci && npx playwright install chromium && TRAK_STRICT=0 npm test
+```
+
+`TRAK_STRICT=0` reports the speed targets instead of failing on them. The files in [conformance](conformance) are written by `go test -run TestVectors -update`.
 
 ## License
 
-MIT
+[MIT](LICENSE)

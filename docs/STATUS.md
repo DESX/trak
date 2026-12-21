@@ -1,6 +1,6 @@
 # Status
 
-trak on branch `plateau-1`, 2026-12-19. The plan is Bittle's `docs/PLAN.md`, sections 2 and 8. [ASSESSMENT.md](ASSESSMENT.md) is how trak 1.2 stood before.
+trak on branch `plateau-1`, updated 2026-12-20. `main` is trak 1.2; this branch is 2.0, untagged. The plan is Bittle's `docs/PLAN.md`, sections 2 and 8. [ASSESSMENT.md](ASSESSMENT.md) is how trak 1.2 stood before.
 
 **The format is now trak 2.0,** in the spec, the Go library, the JS reader and the viewer together. 1.2 files go through `trak convert`.
 
@@ -26,9 +26,11 @@ Bittle's `docs/NEEDS.md` says nothing is open, and asks only to watch the cost o
 
 ## Run on 2026-12-19, and passed
 
+On 2026-12-20 the README's quick start and Go example were also run, from a clean clone on Linux.
+
 - **Go:** all tests (5 s), `vet`, and `vet` for Windows. One test writes random histories and compares every past version with a plain copy in memory.
 - **JS:** all 19 tests (1 s), on the same conformance files as Go.
-- **`trak convert` on real 1.2 files.** The two files in `~/trak-files` are 4.5 and 5.3 GB, too large for a 30-second run, so the copies are their first part, cut after a whole event. Both originals are untouched.
+- **`trak convert` on large 1.2 files.** The two files, written by the 1.2 generator, are 4.5 and 5.3 GB, too large for a 30-second run, so the copies are their first part, cut after a whole event. Both originals are untouched.
   - 200 MB (162,544 events) and 60 MB (46,045 events) were converted. The complete state was read with the 1.2 library and with this one, and every value, path, version and time compared. They are the same: for the 200 MB file at five past versions and the latest, for the 60 MB one at the latest.
   - 900 MB (708,580 events) converts in 16.5 s, to 835 MB. Its state wasn't compared.
 - **A 2.4 GB file** with 2,016,894 events, the largest generated within the limit. The generator was killed while writing, so the file also ended in a real torn write: the writer opened it and went on, and `trak check` then passed on the whole file in 20 s.
@@ -81,7 +83,9 @@ The viewer against the 1.2 viewer, on the same 900 MB of content, one after the 
 - **Windows** compiles and wasn't run.
 - **Many removals in one list.** Each reading of a list looks at all its removals. Thousands should be fine; millions would be slow. Not measured.
 - **The installed Chromium is older than the one the viewer test asks for,** so the test needs `TRAK_CHROMIUM` set to it.
-- `docs/screenshots` still show 1.2, and the 5 GB timings in `bench/README.md` are for 1.2.
+- The 5 GB timings in `bench/README.md` are for 1.2. The 1.2 screenshots were removed.
+- **CI hasn't run on this branch.** The workflow runs for `main` and for pull requests.
+- **Event lines are about 71 bytes,** more than wanted. [EVENT_SIZE.md](EVENT_SIZE.md) has a proposal; nothing was changed.
 
 ## Left out, and why
 
@@ -91,7 +95,7 @@ The viewer against the 1.2 viewer, on the same 900 MB of content, one after the 
 - A search box in the viewer (E25).
 - A JS writer: nothing needs one.
 - The benchmark program for 1.2's writer policies: it measured what is gone.
-- A release: nothing is tagged or pushed, and the viewer that is deployed still reads 1.2.
+- A release, and merging into `main`: the viewer that is deployed reads only 1.2.
 
 ## Already there, and left alone
 
