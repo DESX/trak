@@ -22,7 +22,7 @@ trak on branch `plateau-1`, updated 2026-12-20. `main` is trak 1.2; this branch 
 
 Also done because Bittle needs it: reading from many goroutines while one writes, opening or creating with one call, several writes at once (`Bulk`), a clock that may step back, and refusing to cut a damaged file.
 
-Bittle's `docs/NEEDS.md` says nothing is open, and asks only to watch the cost of `Latest()`: it is 0.1 to 0.5 µs, so it can be called freely. Sophie's asks nothing of trak.
+Bittle's `docs/NEEDS.md` says nothing blocks it. It lists five wishes, none done: appending several items as one, a yes/no type, filling a Go struct from an item, reading a list of objects in fewer calls, and smaller events. `Latest()` takes 0.1 to 0.5 µs. Sophie's asks nothing of trak.
 
 ## Run on 2026-12-19, and passed
 
