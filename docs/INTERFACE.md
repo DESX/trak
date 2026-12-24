@@ -240,6 +240,16 @@ v.Object("defaults").Decode(&s) // a list of values gives its current value
 
 A table is `Len` for the scrollbar and `Range(top, top+rows, …)` for what shows. Any page of any list costs a handful of small reads.
 
+**One kind of item under one session, as text.** Keep each kind in its own list under the session (`sessions.3.inbox`, `sessions.3.replies`), and a history command needs nothing more:
+
+- *A range, or the last n:* `Range(lo, hi, …)` or `Range(l.Len()-n, l.Len(), …)`. Only that list's pages are read, wherever its items lie in the file.
+- *Turn and time on each line:* a `trak:",created"` field, or `Created()` on the item, gives its version and time.
+- *All kinds in order:* range over each list and merge by `Created().Version`; versions are the file's order.
+- *One line per item:* `Value("text")` then `Head(n)` reads only the start of a long text.
+- *As it grows:* `Subscribe("sessions.3", after)`, or `Wait` then `Changes(after, upTo, "sessions.3", …)`.
+
+Measured on a 385 MB file of 50 interleaved sessions, one with 10,000 turns (Go, in one fresh process): open 0.5 ms; the last 50 items, or any 100 in the middle, under 1 ms; all 10,000 of one list, one line each, 230 ms the first time and 30 ms after; four lists merged, 40,000 lines, under 0.5 s. A first pass costs about one index line per 16 items, which is the format's own cost when sessions interleave.
+
 ### Follow
 
 ```go
