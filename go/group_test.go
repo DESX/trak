@@ -3,6 +3,7 @@ package trak
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"testing"
 )
@@ -158,6 +159,66 @@ func TestUnfinishedGroup(t *testing.T) {
 		t.Fatalf("the writer kept %d bytes", w.Size())
 	}
 	app(t, w, "builds", build(2))
+	w.Close()
+	if err := Check(name, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Readers never see half a group, while other goroutines append around it.
+func TestTogetherConcurrent(t *testing.T) {
+	name := temp(t)
+	w := create(t, name, ciSchema, 7)
+	done := make(chan struct{})
+	errs := make(chan error, 3)
+	go func() { // a reader: builds and their status come in pairs
+		for {
+			select {
+			case <-done:
+				errs <- nil
+				return
+			default:
+			}
+			v := w.Latest()
+			l, _ := v.List("builds")
+			if n := l.Count(); n > 0 {
+				s, _ := v.List(fmt.Sprintf("builds.%d.status", n-1))
+				if s.Count() != 1 {
+					errs <- fmt.Errorf("version %d: build %d without its status", v.Version(), n-1)
+					return
+				}
+			}
+		}
+	}()
+	go func() { // another writer
+		for i := 0; i < 200; i++ {
+			if _, err := w.Append("config.retries", i); err != nil {
+				errs <- err
+				return
+			}
+		}
+		errs <- nil
+	}()
+	for i := 0; i < 200; i++ {
+		err := w.Together(func(g *Group) error {
+			a, err := g.Append("builds", build(i))
+			if err != nil {
+				return err
+			}
+			_, err = g.Append(a.Path+".status", "ok")
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := <-errs; err != nil {
+		t.Fatal(err)
+	}
+	close(done)
+	if err := <-errs; err != nil {
+		t.Fatal(err)
+	}
 	w.Close()
 	if err := Check(name, nil); err != nil {
 		t.Fatal(err)

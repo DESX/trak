@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -44,8 +45,8 @@ func at(i int) time.Time { return t0.Add(time.Duration(i) * time.Second) }
 // create makes a file whose clock ticks a second for each append.
 func create(t testing.TB, name, schema string, every int) *Writer {
 	t.Helper()
-	n := 0
-	w, err := OpenWriter(name, schema, &Options{Now: func() time.Time { n++; return at(n) }})
+	var n atomic.Int64
+	w, err := OpenWriter(name, schema, &Options{Now: func() time.Time { return at(int(n.Add(1))) }})
 	if err != nil {
 		t.Fatal(err)
 	}
