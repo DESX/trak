@@ -22,6 +22,7 @@ class State {
     this.size = size; // the end of the last record
     this.recent = []; // the appends after the tree
     this.tail = new Map(); // list path → { base, ends, marks } since the tree
+    this.open = false; // the last append is in a group that goes on
   }
   get last() {
     return this.recent[this.recent.length - 1] ?? this.tree;
@@ -198,7 +199,7 @@ export class TrakFile {
       while (e > 0) {
         const s = e < 2 ? 0 : data.lastIndexOf(10, e - 2) + 1;
         if (s === 0 && lo > floor) break; // the line may start before this piece
-        if ((data[s] === 61 || data[s] === 35) && data[s + 1] === data[s] && data[s + 2] === 91) {
+        if ((data[s] === 61 || data[s] === 35) && (data[s + 1] === data[s] || (data[s] === 61 && data[s + 1] === 38)) && data[s + 2] === 91) {
           try {
             return await this.moveTo(lo + e);
           } catch (err) {
@@ -217,13 +218,14 @@ export class TrakFile {
   /** Make the record ending at `end` the last one, or throw and change nothing. */
   async moveTo(end) {
     const recs = await this.back(end, this.st?.size ?? FIRST, (r) => r.kind === "index");
+    if (recs[0].more) throw new FormatError("the group of appends isn't finished", recs[0].footer);
     let schemas = this.schemas;
     let st = this.st;
     let tree = null;
     if (recs[recs.length - 1].kind === "index") {
       tree = parseIndex(recs.pop());
       const [before] = (await this.back(tree.start, FIRST, (r) => r.kind !== "schema")).slice(-1);
-      if (before?.kind !== "append" || before.version !== tree.version || before.ms !== tree.ms) {
+      if (before?.kind !== "append" || before.more || before.version !== tree.version || before.ms !== tree.ms) {
         throw new FormatError(`the index line doesn't follow version ${tree.version}`, tree.start);
       }
       schemas = await this.loadSchemas(schemas, tree.schema);
@@ -236,6 +238,7 @@ export class TrakFile {
       // Views may be reading the state: change a copy.
       const c = new State(st.tree, st.size);
       c.recent = [...st.recent];
+      c.open = st.open;
       for (const [k, t] of st.tail) c.tail.set(k, { base: t.base, ends: [...t.ends], marks: [...t.marks] });
       st = c;
     }
@@ -248,8 +251,10 @@ export class TrakFile {
     }
     for (const r of recs) {
       if (r.start !== st.size) throw new FormatError("a gap before this record", r.start);
-      if (r.kind === "schema") schemas = await this.loadSchemas(schemas, r.end);
-      else await this.apply(st, r, schemas);
+      if (r.kind === "schema") {
+        if (st.open) throw new FormatError("a schema inside a group of appends", r.start);
+        schemas = await this.loadSchemas(schemas, r.end);
+      } else await this.apply(st, r, schemas);
       st.size = r.end;
     }
     const last = recs[recs.length - 1];
@@ -280,6 +285,7 @@ export class TrakFile {
     }
     st.tail.set(r.list, t);
     st.recent.push(r);
+    st.open = r.more;
   }
 
   /** Look for new appends. Returns true if there are any. */

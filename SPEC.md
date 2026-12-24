@@ -125,6 +125,8 @@ The VLQs are the body's length, then a length for each value in the same order:
 | `opt`, or with a default | 0 if left out, otherwise its length + 1 |
 | An `opt` object | 0 if left out. Otherwise 1, then its values |
 
+**A group.** Appends that belong together are a group: after a crash a file holds all of them or none. Each line of a group but its last starts with `=&[` instead of `==[`. The record after such a line must be the group's next append, not a schema or an index line. The versions in a group still count up by one.
+
 **A removal** is an append with no body, with `-` before the path: `==[ -sessions.12 841 20261113T090000.000Z ]==A`. The item must be there and not removed. **A restoration** has `+` and the item must be removed. Their one VLQ is the body length, 0.
 
 ```
@@ -219,9 +221,9 @@ A **position** is where an append ends. The first position of a node is written 
 - A value must match its type. A `path` must name something that exists before the append: an item, a list, an object, or a value that is there. It has no negative numbers. Text is never inspected.
 - If the clock steps back, an append gets the time of the one before it.
 
-A crash can leave part of an append at the end of the file. A reader uses the last line that is a valid record: it parses, what is between it and the index line before it chains back without a gap, the versions and times follow each other, each item is the next of its list, and, for an append, the marks around its values are where the lengths say. It ignores the bytes after that, and a writer cuts them off when it opens the file.
+A crash can leave part of an append at the end of the file, or a group without its last line. A reader uses the last line that is a valid record and doesn't start with `=&[`: it parses, what is between it and the index line before it chains back without a gap, the versions and times follow each other, each item is the next of its list, and, for an append, the marks around its values are where the lengths say. It ignores the bytes after that, and a writer cuts them off when it opens the file.
 
-A writer must not cut off whole records. If a complete line right after the last valid record ends a record that starts where that one ends, the file is damaged, not torn, and the writer refuses it.
+A writer cuts off an unfinished group whole. It must not cut off other whole records. If a complete line right after the last valid record ends a record that starts where that one ends, the file is damaged, not torn, and the writer refuses it.
 
 ## 8. Check
 

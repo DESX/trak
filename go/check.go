@@ -155,6 +155,9 @@ func (f *File) checkAppend(r *record) error {
 
 // checkIndex requires an index line to be exactly the one that belongs there.
 func (f *File) checkIndex(r *record) error {
+	if f.st.open {
+		return formatErr(r.Start, "an index line inside a group of appends")
+	}
 	if f.st.version() == 0 || r.Version != f.st.version() || len(f.st.recent) == 0 {
 		return formatErr(r.Start, "the index line doesn't follow version %d", r.Version)
 	}

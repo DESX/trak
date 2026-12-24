@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,6 +53,7 @@ type state struct {
 	tail    map[string]*tailList
 	removed map[string]*removals // per list, kept between lookups
 	before  map[string][]uint64  // per list, the items removed in the index
+	open    bool                 // the last append is in a group that goes on
 }
 
 // tailList is what happened to one list after the index.
@@ -67,6 +70,21 @@ type removals struct {
 
 func newState(tree *index, size int64) *state {
 	return &state{tree: tree, size: size, tail: map[string]*tailList{}, removed: map[string]*removals{}, before: map[string][]uint64{}}
+}
+
+// fork returns a copy to append to, leaving st as it is.
+func (st *state) fork() *state {
+	c := newState(st.tree, st.size)
+	c.recent = slices.Clip(st.recent)
+	for k, t := range st.tail {
+		ct := *t
+		ct.ends, ct.marks = slices.Clip(t.ends), slices.Clip(t.marks)
+		c.tail[k] = &ct
+	}
+	maps.Copy(c.removed, st.removed)
+	maps.Copy(c.before, st.before)
+	c.open = st.open
+	return c
 }
 
 func (st *state) version() uint64 {
@@ -410,7 +428,7 @@ func (f *File) advance(size int64) error {
 			if s == 0 && lo > floor {
 				break // the line may start before this chunk
 			}
-			if bytes.HasPrefix(data[s:e], []byte("==[ ")) || bytes.HasPrefix(data[s:e], []byte("##[ ")) {
+			if isLineStart(data[s:e]) {
 				if err = f.moveTo(lo+int64(e), lo, data); err == nil {
 					return nil
 				}
@@ -463,6 +481,9 @@ func (f *File) moveTo(end, lo int64, data []byte) (err error) {
 		if r.Start < floor {
 			return formatErr(r.Footer, "the record starts inside the one before it")
 		}
+		if len(recs) == 0 && r.More {
+			return formatErr(r.Footer, "the group of appends isn't finished")
+		}
 		recs = append(recs, r)
 		e = r.Start
 	}
@@ -509,7 +530,7 @@ func (f *File) checkBefore(x *index) error {
 			e = r.Start
 			continue
 		}
-		if r.kind != recAppend || r.Version != x.Version || !r.Time.Equal(x.Time) {
+		if r.kind != recAppend || r.More || r.Version != x.Version || !r.Time.Equal(x.Time) {
 			return formatErr(x.Start, "the index line doesn't follow version %d", x.Version)
 		}
 		return nil
@@ -522,6 +543,9 @@ func (f *File) apply(st *state, r *record) error {
 		return formatErr(r.Start, "a gap before this record")
 	}
 	if r.kind == recSchema {
+		if st.open {
+			return formatErr(r.Start, "a schema inside a group of appends")
+		}
 		if err := f.loadSchemas(r.End); err != nil {
 			return err
 		}
@@ -565,6 +589,7 @@ func (f *File) apply(st *state, r *record) error {
 	st.tail[r.list] = tl
 	st.recent = append(st.recent, r.Append)
 	st.size = r.End
+	st.open = r.More
 	keep(f, &f.records, r.End, r)
 	return nil
 }
@@ -879,10 +904,13 @@ func (f *File) damage(size int64) error {
 		}
 		line := tail[at : at+n]
 		at += n
-		if !bytes.HasPrefix(line, []byte("==[ ")) && !bytes.HasPrefix(line, []byte("##[ ")) {
+		if !isLineStart(line) {
 			continue
 		}
 		if r, err := parseLine(line, from+int64(at), firstRecord); err == nil && r.Start == from {
+			if r.More {
+				return nil // an unfinished group, cut off whole
+			}
 			if err := f.moveTo(r.End, 0, nil); err != nil {
 				return err
 			}

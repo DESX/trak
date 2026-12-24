@@ -30,6 +30,7 @@ type Append struct {
 	Start   int64 // where its body starts
 	Footer  int64 // where its footer line starts
 	End     int64 // after its footer line
+	More    bool  // another append of the same group follows (Writer.Together)
 }
 
 // A file is records, each a body and then a line that ends it. Reading goes
@@ -39,7 +40,7 @@ type Append struct {
 type recKind uint8
 
 const (
-	recAppend recKind = iota // ==[ path version time ]==
+	recAppend recKind = iota // ==[ path version time ]==, or =&[ … ]== inside a group
 	recIndex                 // ##[ index version time ]##
 	recSchema                // ##[ schema ]##
 )
@@ -80,12 +81,13 @@ func parseLine(line []byte, end, floor int64) (*record, error) {
 	var head string
 	var rest []byte
 	switch {
-	case bytes.HasPrefix(line, []byte("==[ ")):
+	case bytes.HasPrefix(line, []byte("==[ ")), bytes.HasPrefix(line, []byte("=&[ ")):
 		i := bytes.Index(line, []byte(" ]=="))
 		if i < 4 {
 			return bad("the footer has no ]==")
 		}
 		head, rest = string(line[4:i]), line[i+4:len(line)-1]
+		r.More = line[1] == '&'
 	case bytes.HasPrefix(line, []byte("##[ ")):
 		i := bytes.Index(line, []byte(" ]##"))
 		if i < 4 {
@@ -270,4 +272,9 @@ func (r *record) checkBody(body []byte) error {
 		}
 	}
 	return nil
+}
+
+// isLineStart reports whether a line starts like a record's line.
+func isLineStart(l []byte) bool {
+	return len(l) >= 4 && l[2] == '[' && l[3] == ' ' && (l[0] == '=' && (l[1] == '=' || l[1] == '&') || l[0] == '#' && l[1] == '#')
 }

@@ -24,14 +24,16 @@ export function splitItem(path) {
  * Parse the line `bytes`, which ends at file offset `end`. Returns
  * { kind: "append" | "index" | "schema", start, footer, end, vals, at }, and for an
  * append or an index { version, ms, stamp }, and for an append { path, op }, where op
- * is "added", "removed" or "restored". The body is [start, footer).
+ * is "added", "removed" or "restored", and more: true if another append of its group
+ * follows (a line that starts =&[). The body is [start, footer).
  */
 export function parseLine(bytes, end) {
   const footer = end - bytes.length;
   const bad = (msg) => new FormatError(msg, footer);
   if (bytes.length < 8 || bytes[bytes.length - 1] !== 10) throw bad("no record ends here");
   const c = String.fromCharCode(bytes[0]);
-  if ((c !== "=" && c !== "#") || bytes[1] !== bytes[0] || bytes[2] !== 91 || bytes[3] !== 32) throw bad("no record ends here");
+  const more = c === "=" && bytes[1] === 38;
+  if ((c !== "=" && c !== "#") || (bytes[1] !== bytes[0] && !more) || bytes[2] !== 91 || bytes[3] !== 32) throw bad("no record ends here");
   let i = 4;
   while (i < bytes.length && !(bytes[i] === 32 && bytes[i + 1] === 93 && bytes[i + 2] === bytes[0] && bytes[i + 3] === bytes[0])) i++;
   if (i >= bytes.length) throw bad(`the line has no ]${c}${c}`);
@@ -53,6 +55,7 @@ export function parseLine(bytes, end) {
     }
     const op = { "-": "removed", "+": "restored" }[parts[0][0]];
     r.op = op ?? "added";
+    r.more = more;
     r.path = op ? parts[0].slice(1) : parts[0];
   }
   if (!vals.length || vals[0] > footer - FIRST) throw bad("the body length is missing or too long");

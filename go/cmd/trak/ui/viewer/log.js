@@ -108,7 +108,7 @@ export class LogView {
     const head = h(
       "div.ll.footer",
       {},
-      `==[ ${sign}`,
+      `${ft.more ? "=&[" : "==["} ${sign}`,
       h("a.path", { href: "#", onclick: (e) => (e.preventDefault(), this.app.openPath(ft.path)) }, ft.path),
       text.slice(4 + sign.length + ft.path.length, close + 4),
       h("span.vlqs", {}, text.slice(close + 4)),

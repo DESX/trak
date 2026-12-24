@@ -27,14 +27,16 @@ const (
 // holds the file's lock until Close, and is safe for use by many goroutines.
 type Writer struct {
 	*File
-	opt  Options
-	out  *output
-	mu   sync.Mutex // one append at a time
-	bulk bool
-	err  error // a failed flush: the file lacks what readers have seen
-	body []byte
-	lens []byte
-	buf  []byte
+	opt   Options
+	out   *output
+	mu    sync.Mutex // one append at a time
+	bulk  bool
+	group *Group // the one being made, if any
+	into  *state // the state a value's path is checked against
+	err   error  // a failed flush: the file lacks what readers have seen
+	body  []byte
+	lens  []byte
+	buf   []byte
 
 	indexEvery int // appends between index lines; tests make it small
 }
@@ -158,7 +160,7 @@ func unfinished(r io.ReaderAt, size int64) bool {
 		return false
 	}
 	for _, l := range strings.SplitAfter(s, "\n") {
-		if strings.HasSuffix(l, "\n") && (strings.HasPrefix(l, "##[ ") || strings.HasPrefix(l, "==[ ")) {
+		if strings.HasSuffix(l, "\n") && isLineStart([]byte(l)) {
 			return false
 		}
 	}
@@ -191,10 +193,11 @@ func (w *Writer) writeSchema(head, schema string, start int64) error {
 }
 
 func (w *Writer) write(b []byte) error {
-	if err := w.out.write(b, w.bulk); err != nil {
+	hold := w.bulk || w.group != nil
+	if err := w.out.write(b, hold); err != nil {
 		return err
 	}
-	if w.opt.Sync && !w.bulk {
+	if w.opt.Sync && !hold {
 		if err := w.out.fh.Sync(); err != nil {
 			w.fail(err) // the bytes may or may not be there: nothing can follow them
 			return err
@@ -233,6 +236,11 @@ func (w *Writer) AppendAt(list string, value any, t time.Time) (Append, error) {
 	if err != nil {
 		return Append{}, err
 	}
+	return w.add(st, list, value, t)
+}
+
+// add appends to st. Callers hold w.mu.
+func (w *Writer) add(st *state, list string, value any, t time.Time) (Append, error) {
 	w.File.mu.Lock()
 	tl, err := w.tailOf(st, list)
 	w.File.mu.Unlock()
@@ -241,7 +249,7 @@ func (w *Writer) AppendAt(list string, value any, t time.Time) (Append, error) {
 	}
 	m := tl.base + uint64(len(tl.ends))
 	f := w.Schema().Field(list)
-	w.body, w.lens = w.body[:0], w.lens[:0]
+	w.body, w.lens, w.into = w.body[:0], w.lens[:0], st
 	if f.Item.Kind == KindObject {
 		o, ok := value.(map[string]any)
 		if !ok && value != nil {
@@ -271,6 +279,11 @@ func (w *Writer) mark(item string, op Op) (Append, error) {
 	if err != nil {
 		return Append{}, err
 	}
+	return w.markIn(st, item, op, w.opt.Now())
+}
+
+// markIn removes or restores an item in st. Callers hold w.mu.
+func (w *Writer) markIn(st *state, item string, op Op, t time.Time) (Append, error) {
 	list, m, ok := splitItem(item)
 	if !ok {
 		return Append{}, notFound("%s is not an item's path", item)
@@ -295,7 +308,7 @@ func (w *Writer) mark(item string, op Op) (Append, error) {
 		return Append{}, valueErr("%s isn't removed", item)
 	}
 	w.body, w.lens = w.body[:0], w.lens[:0]
-	return w.commit(st, list, m, op, w.opt.Now())
+	return w.commit(st, list, m, op, t)
 }
 
 // ready returns the state to append to.
@@ -314,9 +327,14 @@ func (w *Writer) commit(st *state, list string, m uint64, op Op, t time.Time) (A
 	if y := time.UnixMilli(ms).UTC().Year(); y < 1 || y > 9999 {
 		return Append{}, valueErr("the year %d is out of range", y)
 	}
+	g := w.group
 	bodyLen := len(w.body)
 	b := append(w.buf[:0], w.body...)
-	b = append(b, "==[ "...)
+	if g != nil {
+		b = append(b, "=&[ "...) // the last one becomes ==[ when the group ends
+	} else {
+		b = append(b, "==[ "...)
+	}
 	switch op {
 	case Removed:
 		b = append(b, '-')
@@ -331,7 +349,7 @@ func (w *Writer) commit(st *state, list string, m uint64, op Op, t time.Time) (A
 	b = append(append(b, w.lens...), '\n')
 	w.buf = b
 	if err := w.write(b); err != nil {
-		if w.bulk {
+		if w.bulk && g == nil {
 			w.fail(err)
 		}
 		return Append{}, err
@@ -346,9 +364,19 @@ func (w *Writer) commit(st *state, list string, m uint64, op Op, t time.Time) (A
 		w.fail(err)
 		return Append{}, fmt.Errorf("trak: the writer wrote a bad append: %w", err)
 	}
+	if g != nil {
+		g.last = r
+		return r.Append, nil // the group's end wakes subscribers and writes the index
+	}
 	if !w.bulk {
 		w.changed()
 	}
+	w.indexIfDue(st)
+	return r.Append, nil
+}
+
+// indexIfDue writes an index line if one is due.
+func (w *Writer) indexIfDue(st *state) {
 	base := firstRecord
 	if st.tree != nil {
 		base = st.tree.End
@@ -360,7 +388,6 @@ func (w *Writer) commit(st *state, list string, m uint64, op Op, t time.Time) (A
 			w.fail(err)
 		}
 	}
-	return r.Append, nil
 }
 
 func (w *Writer) fail(err error) {
@@ -420,6 +447,122 @@ func (w *Writer) Bulk(fn func() error) error {
 	}
 	w.changed()
 	return err
+}
+
+// Group makes the appends of one call to Together.
+type Group struct {
+	w    *Writer
+	st   *state
+	t    time.Time
+	last *record
+	done bool
+}
+
+// Together makes the appends fn makes through g as one: after a crash the file
+// holds all of them or none, and readers see them all at once. They have the same
+// time. Other appends wait until it returns; fn must not append through w itself,
+// and g is for fn's goroutine only.
+// If fn returns an error, or an append fails to be written, nothing it made is
+// kept. A Together inside a Bulk is held and written with the rest.
+func (w *Writer) Together(fn func(g *Group) error) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.group != nil {
+		return fmt.Errorf("trak: already in Together")
+	}
+	st, err := w.ready()
+	if err != nil {
+		return err
+	}
+	w.File.mu.Lock()
+	g := &Group{w: w, st: st.fork(), t: w.opt.Now()}
+	w.File.mu.Unlock()
+	size := w.out.length()
+	w.group = g
+	err = fn(g)
+	g.done, w.group = true, nil
+	if err == nil && g.last != nil {
+		err = w.finish(g)
+	}
+	if err != nil {
+		if cerr := w.out.cut(size); cerr != nil {
+			w.fail(cerr)
+		}
+		w.forget(size)
+		return err
+	}
+	return nil
+}
+
+// finish closes the group's last line and makes the group the current state.
+func (w *Writer) finish(g *Group) error {
+	last := g.last
+	if err := w.out.patch(last.Footer+1, '='); err != nil {
+		return err
+	}
+	if !w.bulk {
+		if err := w.out.flush(); err != nil {
+			return err
+		}
+		if w.opt.Sync {
+			if err := w.out.fh.Sync(); err != nil {
+				w.fail(err) // the bytes may or may not be there: nothing can follow them
+				return err
+			}
+		}
+	}
+	w.File.mu.Lock()
+	last.More = false
+	g.st.recent[len(g.st.recent)-1].More = false
+	g.st.open = false
+	w.st = g.st
+	w.File.mu.Unlock()
+	if !w.bulk {
+		w.changed()
+	}
+	w.indexIfDue(g.st)
+	return nil
+}
+
+// forget drops what the caches hold about records after size.
+func (w *Writer) forget(size int64) {
+	w.cacheMu.Lock()
+	defer w.cacheMu.Unlock()
+	for _, m := range []map[int64]*record{w.records.cur, w.records.old} {
+		for k := range m {
+			if k > size {
+				delete(m, k)
+			}
+		}
+	}
+}
+
+// Append is Writer.Append inside the group.
+func (g *Group) Append(list string, value any) (Append, error) {
+	if g.done {
+		return Append{}, fmt.Errorf("trak: the group is over")
+	}
+	return g.w.add(g.st, list, value, g.t)
+}
+
+// Remove is Writer.Remove inside the group.
+func (g *Group) Remove(item string) (Append, error) { return g.mark(item, Removed) }
+
+// Restore is Writer.Restore inside the group.
+func (g *Group) Restore(item string) (Append, error) { return g.mark(item, Restored) }
+
+func (g *Group) mark(item string, op Op) (Append, error) {
+	if g.done {
+		return Append{}, fmt.Errorf("trak: the group is over")
+	}
+	return g.w.markIn(g.st, item, op, g.t)
+}
+
+// View shows the file as it will be if the group ends now.
+func (g *Group) View() *View {
+	g.w.File.mu.Lock()
+	defer g.w.File.mu.Unlock()
+	return g.w.viewOf(g.st)
 }
 
 // object encodes an object's leaves, depth first.
@@ -506,7 +649,9 @@ func (w *Writer) leaf(f *Field, rel string, val any) error {
 	}
 	var v *View
 	if f.Kind == KindPath {
-		v = w.Latest()
+		w.File.mu.Lock()
+		v = w.viewOf(w.into)
+		w.File.mu.Unlock()
 	}
 	if err := checkValue(f, s, v); err != nil {
 		return valueErr("%s: %v", rel, err)
@@ -577,6 +722,38 @@ func (o *output) write(b []byte, hold bool) error {
 		return o.flushLocked()
 	}
 	return nil
+}
+
+func (o *output) length() int64 {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	return o.size
+}
+
+// cut drops everything after size.
+func (o *output) cut(size int64) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	disk := o.size - int64(len(o.held))
+	o.size = size
+	if size >= disk {
+		o.held = o.held[:size-disk]
+		return nil
+	}
+	o.held = o.held[:0]
+	return o.fh.Truncate(size)
+}
+
+// patch changes one byte that was written or is held.
+func (o *output) patch(off int64, c byte) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if disk := o.size - int64(len(o.held)); off >= disk {
+		o.held[off-disk] = c
+		return nil
+	}
+	_, err := o.fh.WriteAt([]byte{c}, off)
+	return err
 }
 
 func (o *output) flush() error {

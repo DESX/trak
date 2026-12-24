@@ -23,10 +23,15 @@ type View struct {
 func (f *File) Latest() *View {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.viewOf(f.st)
+}
+
+// viewOf returns the view at the end of st. Callers hold mu.
+func (f *File) viewOf(st *state) *View {
 	s := f.schemas[len(f.schemas)-1].s
-	v := &View{f: f, st: f.st, pos: f.st.size, version: f.st.version(), schema: s, defaults: s}
+	v := &View{f: f, st: st, pos: st.size, version: st.version(), schema: s, defaults: s}
 	if v.version > 0 {
-		v.time = fromMillis(f.st.ms())
+		v.time = fromMillis(st.ms())
 	}
 	return v
 }

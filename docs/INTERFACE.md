@@ -116,7 +116,13 @@ func (w *Writer) AppendAt(list string, value any, t time.Time) (Append, error)
 func (w *Writer) Remove(item string) (Append, error)
 func (w *Writer) Restore(item string) (Append, error)
 func (w *Writer) Bulk(fn func() error) error
+func (w *Writer) Together(fn func(g *Group) error) error
 func (w *Writer) Close() error
+
+func (g *Group) Append(list string, value any) (Append, error)
+func (g *Group) Remove(item string) (Append, error)
+func (g *Group) Restore(item string) (Append, error)
+func (g *Group) View() *View // as it will be if the group ends now
 
 type Append struct {
 	Version uint64 // 1 for the file's first event, then +1 each
@@ -124,6 +130,7 @@ type Append struct {
 	Op      Op     // trak.Added, trak.Removed or trak.Restored
 	Time    time.Time
 	Start, Footer, End int64 // where it is in the file
+	More    bool   // another append of the same group follows
 }
 ```
 
@@ -140,6 +147,18 @@ w.Restore("sessions.12")
 - Item numbers never change or get reused, so a path is an address for good. A removed item can still be read by its path and appended to.
 - If the clock steps back, the event gets the time of the one before it.
 - `Bulk` runs fn with writes held in memory and written in large pieces, for generators. Nothing is on disk for certain until it returns.
+- `Together` makes several appends one: after a crash the file has all of them or none, and readers, here or in another process, see them all at once. They share one time and keep one version each. Other appends wait until it returns, and fn must append only through `g`. If fn returns an error, nothing it made is kept and the file is as before.
+
+```go
+w.Together(func(g *trak.Group) error {
+	e, err := g.Append(s+".events", event)  // the event
+	if err != nil {
+		return err
+	}
+	_, err = g.Append(s+".state", map[string]any{"after": e.Path}) // and the state after it
+	return err
+})
+```
 
 ### Read: a view
 

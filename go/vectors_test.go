@@ -29,6 +29,7 @@ type vector struct {
 	every  int // appends between index lines
 	steps  func(app func(list string, v any), w *Writer)
 	tail   string                // bytes after the end: a torn append
+	torn   bool                  // valid, with a torn end that patch makes
 	reason string                // invalid: what check says
 	patch  func(b []byte) []byte // invalid: changes made after writing
 	open   bool                  // invalid: Open must fail too
@@ -76,6 +77,19 @@ func vectors() []vector {
 			if i%37 == 0 {
 				app("words", fmt.Sprintf("w%d", i))
 			}
+		}
+	}
+	group := func(app func(string, any), w *Writer) {
+		ci(app, w)
+		err := w.Together(func(g *Group) error {
+			g.Append("builds", build(5))
+			g.Append("builds.5.status", "ok")
+			g.Remove("builds.2")
+			_, err := g.Append("config.motto", "Together.")
+			return err
+		})
+		if err != nil {
+			panic(err)
 		}
 	}
 	replace := func(old, new string) func(b []byte) []byte {
@@ -144,6 +158,11 @@ func vectors() []vector {
 			app("builds.5.steps", map[string]any{"what": "make"})
 		}},
 		{name: "valid/010-torn-tail", schema: ciSchema, every: 5, steps: ci, tail: "user: someone\n--[ log ]--\nhalf a"},
+		{name: "valid/011-group", schema: ciSchema, every: 3, steps: group},
+		{name: "valid/012-unfinished-group", schema: ciSchema, every: 3, steps: group, torn: true, patch: func(b []byte) []byte {
+			// The group's last line and the index line after it.
+			return b[:bytes.LastIndex(b, []byte("\n==[ "))+1]
+		}},
 
 		{name: "invalid/001-major-3", schema: ciSchema, steps: ci, open: true, reason: "unsupported", patch: replace("trak 2.0", "trak 3.0")},
 		{name: "invalid/002-old-1-2", schema: ciSchema, steps: ci, open: true, reason: "unsupported", patch: replace("trak 2.0", "trak 1.2")},
@@ -161,6 +180,12 @@ func vectors() []vector {
 			return append(append(append([]byte(nil), b[:i]...), 'Z'), b[i+1:]...)
 		}},
 		{name: "invalid/012-torn-tail", schema: ciSchema, steps: ci, reason: "after the last valid append", patch: func(b []byte) []byte { return append(b, "user: x\n"...) }},
+		{name: "invalid/014-index-in-group", schema: ciSchema, every: 5, steps: ci, reason: "index line inside a group", patch: func(b []byte) []byte {
+			i := bytes.LastIndex(b[:bytes.Index(b, []byte("##[ index"))], []byte("\n==[ "))
+			b = append([]byte(nil), b...)
+			b[i+2] = '&'
+			return b
+		}},
 		{name: "invalid/013-removed-twice", schema: ciSchema, steps: func(app func(string, any), w *Writer) {
 			ci(app, w)
 			w.Remove("builds.1")
@@ -264,7 +289,7 @@ func TestVectors(t *testing.T) {
 			if oerr != nil {
 				t.Fatal(oerr)
 			}
-			if (err != nil) != (vec.tail != "") {
+			if (err != nil) != (vec.tail != "" || vec.torn) {
 				t.Fatalf("check: %v", err)
 			}
 			golden(t, vec.name+".json", want(t, f))
