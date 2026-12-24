@@ -1023,8 +1023,9 @@ func (f *File) Damage() error {
 // none. A torn append's own text may hold lines that look like records, though: an
 // append or index line counts if its version is later than any before it, which copied
 // from this file it isn't. A schema's line counts whatever it links to, since that may
-// be the damaged one, unless it is a file's first. When in doubt the file is damaged,
-// since cutting can't be undone.
+// be the damaged one, unless it is a file's first. So does what is left of a damaged
+// line, since that line may have ended a group, which without it looks unfinished.
+// When in doubt the file is damaged, since cutting can't be undone.
 //
 // It looks at what the last advance saw.
 func (f *File) damage() error {
@@ -1045,38 +1046,88 @@ func (f *File) damage() error {
 	for at := 0; at < len(tail); {
 		n := bytes.IndexByte(tail[at:], '\n') + 1
 		if n == 0 {
-			break
+			n = len(tail) - at // the last line, which was not finished
 		}
 		line := tail[at : at+n]
 		at += n
-		// A record can also stand behind other bytes on its line: one without a body,
-		// when the LF before it is damaged.
-		i := recordIn(line)
-		if i < 0 {
-			if at == len(tail) && isLineStart(line) {
-				_, err := parseLine(line, from+int64(at), firstRecord)
-				return err // the file ends in a whole line, so it isn't torn
+		if line[n-1] == '\n' {
+			// A record can also stand behind other bytes on its line: one without a
+			// body, when the LF before it is damaged.
+			i := max(recordIn(line), 0)
+			r, err := parseLine(line[i:], from+int64(at), firstRecord)
+			switch {
+			case err != nil:
+				if at == len(tail) && isLineStart(line[i:]) {
+					return err // the file ends in a whole line, so it isn't torn
+				}
+			case i == 0 && r.Start == next && r.More && r.Version == version+1:
+				next, version = r.End, r.Version
+				continue
+			case i == 0 && r.Start == next:
+				if err := f.moveTo(r.End, 0, nil, map[int64]bool{}); err != nil {
+					return err
+				}
+				next, version = r.End, f.st.version()
+				continue
+			case at == len(tail), r.kind == recSchema && !(len(r.vals) == 1 && r.vals[0] == 0):
+				return formatErr(next, "the file is damaged here: a whole record follows at byte %d", r.Footer)
 			}
-			continue
 		}
-		r, err := parseLine(line[i:], from+int64(at), firstRecord)
-		switch {
-		case err != nil:
-			if at == len(tail) {
-				return err
-			}
-		case i == 0 && r.Start == next && r.More:
-			next, version = r.End, r.Version
-		case i == 0 && r.Start == next:
-			if err := f.moveTo(r.End, 0, nil, map[int64]bool{}); err != nil {
-				return err
-			}
-			next, version = r.End, f.st.version()
-		case r.kind == recSchema && !(len(r.vals) == 1 && r.vals[0] == 0), r.kind != recSchema && r.Version > version:
-			return formatErr(next, "the file is damaged here: a whole record follows at byte %d", r.Footer)
+		if hasRemains(line, version) {
+			return formatErr(next, "the file is damaged here: a record follows at byte %d", from+int64(at-n))
 		}
 	}
 	return nil
+}
+
+// hasRemains reports whether a line holds a record's line with a version after the
+// given one, or what damage left of one: its version and time with a mark on either
+// side, or its closing mark and letters. It may hold other bytes too, if the LF
+// before or after the record's line is damaged. A line without LF, the last one of
+// the file, may be the first part of a record's: that is torn.
+func hasRemains(line []byte, version uint64) bool {
+	whole := line[len(line)-1] == '\n'
+	copied := false
+	for z := 20; z < len(line); z++ {
+		if line[z] != 'Z' || line[z-20] != ' ' || !validStampSyntax(string(line[z-19:z+1])) {
+			continue
+		}
+		head, rest := line[:z-20], line[z+1:]
+		v := bytes.LastIndexByte(head, ' ')
+		if v < 0 {
+			continue
+		}
+		p := bytes.LastIndexByte(head[:v], ' ') + 1
+		if !bytes.HasSuffix(head[:p], []byte("[ ")) && !bytes.HasPrefix(rest, []byte(" ]")) {
+			continue
+		}
+		n, err := strconv.ParseUint(string(head[v+1:]), 10, 63)
+		if err != nil {
+			continue
+		}
+		copied = true
+		// An index line repeats the version before it.
+		later := n > version || n == version && string(head[p:v]) == "index"
+		if later && (whole || !startsMark(rest)) {
+			return true
+		}
+	}
+	if copied || !whole {
+		return false
+	}
+	n := closingMark(line)
+	return n >= 0 && isLetter(line[n+4]) && !bytes.HasSuffix(line[:n], []byte("[ schema"))
+}
+
+// startsMark reports whether b is the first part of what follows a line's time: the
+// closing mark and letters.
+func startsMark(b []byte) bool {
+	for i, c := range b {
+		if i < 4 && c != " ]=="[i] && c != " ]##"[i] || i >= 4 && !isLetter(c) {
+			return false
+		}
+	}
+	return true
 }
 
 // recordIn returns where a record's line starts in a line that ends like one, with

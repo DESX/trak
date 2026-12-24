@@ -99,12 +99,13 @@ func openWriter(fh *os.File, name, schema string, opt *Options) (*Writer, error)
 		if err == nil {
 			err = w.advance(size)
 		}
-		if err != nil {
-			// A crash while the file was being created leaves part of its first
-			// lines, and nothing to lose.
-			if !unfinished(fh, size) || schema == "" {
-				return nil, err
-			}
+		if err == nil && w.st == nil {
+			err = formatErr(firstRecord, "the file has no schema")
+		}
+		// A crash while the file was being created leaves part of its first lines,
+		// and nothing to lose.
+		if err != nil && (schema == "" || !unfinished(fh, size)) {
+			return nil, err
 		}
 	}
 	w.writer = true
@@ -151,7 +152,8 @@ func openWriter(fh *os.File, name, schema string, opt *Options) (*Writer, error)
 	return w, nil
 }
 
-// unfinished reports whether the file holds no complete record line at all.
+// unfinished reports whether the file holds no complete record line at all, nor a
+// damaged one.
 func unfinished(r io.ReaderAt, size int64) bool {
 	if size > 1<<20 {
 		return false
@@ -165,7 +167,7 @@ func unfinished(r io.ReaderAt, size int64) bool {
 		return false
 	}
 	for _, l := range strings.SplitAfter(s, "\n") {
-		if strings.HasSuffix(l, "\n") && isLineStart([]byte(l)) {
+		if l != "" && (strings.HasSuffix(l, "\n") && (isLineStart([]byte(l)) || closingMark([]byte(l)) >= 0) || hasRemains([]byte(l), 0)) {
 			return false
 		}
 	}

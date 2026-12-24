@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -291,5 +292,99 @@ func TestDamageAfterCut(t *testing.T) {
 	}
 	if _, err := f.Refresh(); err != nil || f.Damage() != nil {
 		t.Error("after it:", err, f.Damage())
+	}
+}
+
+// Damage to the line that ends a group must not cost the whole group: without that
+// line it looks unfinished.
+func TestDamagedGroupEnd(t *testing.T) {
+	name := temp(t)
+	w := create(t, name, countSchema, 1000)
+	app(t, w, "a", 1)
+	if err := w.Together(func(g *Group) error {
+		g.Append("a", 2)
+		g.Append("t", "two")
+		_, err := g.Append("a", 3)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	whole, _ := os.ReadFile(name)
+	line := bytes.LastIndex(whole, []byte("==[ "))
+	for at := line; at < len(whole); at++ {
+		for _, torn := range []string{"", "a: 1", "--[ t ]--\nsome\ntext"} {
+			put := func(what string, b []byte) {
+				t.Run(fmt.Sprintf("%s/%s/%d", what, whole[at:at+1], len(torn)), func(t *testing.T) {
+					os.WriteFile(name, append(b, torn...), 0o644)
+					refused(t, name)
+				})
+			}
+			c := bytes.Clone(whole)
+			c[at] = '~'
+			put("changed", c)
+			if at < len(whole)-1 { // after the letters it changes nothing
+				put("LF put in", slices.Insert(bytes.Clone(whole), at, '\n'))
+			}
+			// Without its LF alone, the line is as a crash leaves it.
+			if at < len(whole)-1 || torn != "" {
+				put("dropped", slices.Delete(bytes.Clone(whole), at, at+1))
+			}
+		}
+	}
+}
+
+// A crash in the middle of a group cuts all of it, wherever it stops.
+func TestTornGroupAnywhere(t *testing.T) {
+	name := temp(t)
+	w := create(t, name, countSchema, 1000)
+	app(t, w, "a", 1)
+	keep := w.Size()
+	if err := w.Together(func(g *Group) error {
+		g.Append("t", "two\nlines")
+		g.Remove("a.0")
+		_, err := g.Append("a", 3)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	whole, _ := os.ReadFile(name)
+	for n := int(keep); n < len(whole); n++ {
+		os.WriteFile(name, whole[:n], 0o644)
+		w, err := OpenWriter(name, "", nil)
+		if err != nil {
+			t.Fatalf("cut after %q: %v", whole[keep:n], err)
+		}
+		if w.Close(); w.Size() != keep {
+			t.Fatalf("cut after %q: %d bytes kept, want %d", whole[keep:n], w.Size(), keep)
+		}
+	}
+}
+
+// A file whose only schema is damaged is not one that was never finished.
+func TestDamagedFirstSchema(t *testing.T) {
+	name := temp(t)
+	create(t, name, countSchema, 1000).Close()
+	whole, _ := os.ReadFile(name)
+	for at := bytes.Index(whole, []byte("##[ ")); at < len(whole)-1; at++ {
+		b := bytes.Clone(whole)
+		b[at] = '~'
+		os.WriteFile(name, b, 0o644)
+		if w, err := OpenWriter(name, countSchema, nil); err == nil {
+			w.Close()
+			t.Errorf("the writer took a file with byte %d of %q damaged", at, whole)
+		}
+		if got, _ := os.ReadFile(name); !bytes.Equal(got, b) {
+			t.Error("the writer changed it")
+		}
+	}
+	for n := range whole[:len(whole)-1] {
+		os.WriteFile(name, whole[:n], 0o644)
+		w, err := OpenWriter(name, countSchema, nil)
+		if err != nil {
+			t.Fatalf("a file cut to %d bytes while it was made: %v", n, err)
+		}
+		w.Close()
 	}
 }
