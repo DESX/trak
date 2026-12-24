@@ -458,8 +458,80 @@ export class TrakFile {
       const first = run[0].version;
       const last = run[run.length - 1].version;
       for (; v >= first && v <= last; v += dir) if (hit(run[v - first])) return v;
+      if (under && v >= 1 && v <= this.version) v = await this.skip(v, dir, under);
     }
     return 0;
+  }
+
+  /**
+   * Past the stretches of the file where nothing under a path changed, from v on in
+   * the direction dir; v is next to the end of a run already looked at. The index
+   * says: a path's key in it (indexKey) never changes back.
+   */
+  async skip(v, dir, under) {
+    const tree = this.st.tree;
+    if (!tree) return v;
+    if (dir > 0) {
+      if (v - 1 > tree.version) return v;
+      const a = await this.firstIndex(tree, (x) => x.version >= v - 1);
+      const key = await this.indexKey(a, under);
+      if ((await this.indexKey(tree, under)) === key) return tree.version + 1;
+      const b = await this.firstIndexAsync(tree, async (x) => x.version > a.version && (await this.indexKey(x, under)) !== key);
+      return b.prev ? (await this.index(b.prev)).version + 1 : 1;
+    }
+    if (v > tree.version) return v;
+    const p = await this.firstIndex(tree, (x) => x.version >= v);
+    if (p.version !== v) return v;
+    const key = await this.indexKey(p, under);
+    const c = await this.firstIndexAsync(p, async (x) => (await this.indexKey(x, under)) === key);
+    return c.version;
+  }
+
+  /** firstIndex with a test that may wait. */
+  async firstIndexAsync(x, ok) {
+    while (x.prev) {
+      let p = await this.index(x.prev);
+      if (!(await ok(p))) break;
+      x = p;
+      while (x.jump && (await ok((p = await this.index(x.jump))))) x = p;
+    }
+    return x;
+  }
+
+  /**
+   * A string that, from one index line to a later one, changes if anything under the
+   * path changed in between, and may change when nothing did. Nodes are only ever
+   * written anew, so a node's place, and a list's count, never come back.
+   */
+  async indexKey(x, under) {
+    const ref = (r) => (r ? `${r.end}.${r.i}` : "-");
+    const entry = (e) => `${e.count}:${ref(e.marks)}:${ref(e.root)}:${e.one ? `${e.one.end}/${ref(e.one.node)}` : "-"}`;
+    let type = this.schema.root;
+    let node = x.root;
+    const segs = under.split(".");
+    let rel = "";
+    for (let i = 0; i < segs.length; i++) {
+      rel += segs[i];
+      const slot = type.slot(rel);
+      if (slot < 0) {
+        rel += ".";
+        continue;
+      }
+      const e = await this.slotAt(node, slot);
+      if (i === segs.length - 1) return entry(e);
+      const m = isIndex(segs[++i]) ? Number(segs[i]) : -1;
+      if (m < 0 || m >= e.count) return "none"; // not there yet, or not a path: nothing under it changed
+      const item = (await this.page(e, m))[m % FANOUT].node;
+      if (i === segs.length - 1) return `${ref(item)}:${ref(e.marks)}`;
+      type = type.lists[slot].field.item.type;
+      if (!type) return entry(e);
+      node = item;
+      rel = "";
+    }
+    // An object, or a plain value: the lists inside it.
+    const keys = [];
+    for (let s = 0; s < type.lists.length; s++) if (type.lists[s].rel.startsWith(rel)) keys.push(entry(await this.slotAt(node, s)));
+    return keys.join(" ");
   }
 
   /** The tree at version v. Version 0 is the empty file. */

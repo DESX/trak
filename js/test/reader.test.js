@@ -133,3 +133,21 @@ test("reads in one turn of the event loop go out as one request", async () => {
   assert.equal(new TextDecoder().decode(line).slice(0, 4), "==[ ");
   assert.equal(start + line.length, bytes.length);
 });
+
+test("nextChange skips what the index says didn't change, and agrees with a scan", async () => {
+  for (const name of ["001-ci", "004-deep", "005-growth", "007-index-each", "008-removal", "009-schema-change", "011-group"]) {
+    const f = await TrakFile.open(new BytesSource(vec(name)), { blockSize: 1 << 12 });
+    const all = await f.changes(0, f.version);
+    const unders = new Set(["config", "config.retries", "a.1", "a.1.b.0.in", "a.0.b.1.in.c", "builds.1.steps", "nothere.0"]);
+    for (const a of all) for (let p = a.path; p; p = p.slice(0, Math.max(0, p.lastIndexOf(".")))) unders.add(p);
+    for (const under of [...unders].slice(0, 40)) {
+      const hits = all.filter((r) => r.path === under || r.path.startsWith(`${under}.`)).map((r) => r.version);
+      for (let v = 0; v <= f.version; v += 1 + Math.floor(f.version / 60)) {
+        const next = hits.find((h) => h > v) ?? 0;
+        const prev = hits.findLast((h) => h < v) ?? 0;
+        assert.equal(await f.nextChange(v, 1, under), next, `${name}: after ${v} under ${under}`);
+        assert.equal(await f.nextChange(v, -1, under), prev, `${name}: before ${v} under ${under}`);
+      }
+    }
+  }
+});
