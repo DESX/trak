@@ -33,6 +33,14 @@ class State {
   get ms() {
     return this.last?.ms ?? 0;
   }
+  /** A copy to change while views go on reading this one. */
+  clone() {
+    const c = new State(this.tree, this.size);
+    c.recent = [...this.recent];
+    c.open = this.open;
+    for (const [k, t] of this.tail) c.tail.set(k, { base: t.base, ends: [...t.ends], marks: [...t.marks] });
+    return c;
+  }
 }
 
 /** The first i in [0, n) that ok holds for, or n. It must hold for every i after one it holds for. */
@@ -234,14 +242,7 @@ export class TrakFile {
     } else if (!st) {
       if (recs[recs.length - 1].kind !== "schema") throw new FormatError("the file must start with its schema", FIRST);
       st = new State(null, FIRST);
-    } else {
-      // Views may be reading the state: change a copy.
-      const c = new State(st.tree, st.size);
-      c.recent = [...st.recent];
-      c.open = st.open;
-      for (const [k, t] of st.tail) c.tail.set(k, { base: t.base, ends: [...t.ends], marks: [...t.marks] });
-      st = c;
-    }
+    } else st = st.clone(); // views may be reading the state
     recs.reverse();
     // Read what the checks need from the index at once, rather than list by list.
     const lists = new Set(recs.filter((r) => r.kind === "append").map((r) => splitItem(r.path)?.[0]));
@@ -401,13 +402,13 @@ export class TrakFile {
     });
   }
 
-  /** The earliest index line at or before x that ok holds for; it holds for x. */
+  /** The earliest index line at or before x that ok holds for; it holds for x. ok may be async. */
   async firstIndex(x, ok) {
     while (x.prev) {
       let p = await this.index(x.prev);
-      if (!ok(p)) break;
+      if (!(await ok(p))) break;
       x = p;
-      while (x.jump && ok((p = await this.index(x.jump)))) x = p;
+      while (x.jump && (await ok((p = await this.index(x.jump))))) x = p;
     }
     return x;
   }
@@ -477,26 +478,15 @@ export class TrakFile {
       const a = await this.firstIndex(tree, (x) => x.version >= v - 1);
       const key = await this.indexKey(a, under);
       if ((await this.indexKey(tree, under)) === key) return tree.version + 1;
-      const b = await this.firstIndexAsync(tree, async (x) => x.version > a.version && (await this.indexKey(x, under)) !== key);
+      const b = await this.firstIndex(tree, async (x) => x.version > a.version && (await this.indexKey(x, under)) !== key);
       return b.prev ? (await this.index(b.prev)).version + 1 : 1;
     }
     if (v > tree.version) return v;
     const p = await this.firstIndex(tree, (x) => x.version >= v);
     if (p.version !== v) return v;
     const key = await this.indexKey(p, under);
-    const c = await this.firstIndexAsync(p, async (x) => (await this.indexKey(x, under)) === key);
+    const c = await this.firstIndex(p, async (x) => (await this.indexKey(x, under)) === key);
     return c.version;
-  }
-
-  /** firstIndex with a test that may wait. */
-  async firstIndexAsync(x, ok) {
-    while (x.prev) {
-      let p = await this.index(x.prev);
-      if (!(await ok(p))) break;
-      x = p;
-      while (x.jump && (await ok((p = await this.index(x.jump))))) x = p;
-    }
-    return x;
   }
 
   /**
@@ -767,7 +757,7 @@ export class TLeaf {
     this.dflt = dflt ?? null;
     /** The value is the schema's default: nothing was written. */
     this.isDefault = dflt != null;
-    this.present = dflt === undefined || dflt !== null;
+    this.present = dflt !== null;
     this.len = dflt == null ? len : enc.encode(dflt).length;
   }
 

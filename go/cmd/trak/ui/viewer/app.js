@@ -314,30 +314,12 @@ class App {
 
   // Paths.
 
-  /** What a path names in the schema: "object", "list" or "leaf". */
+  /** What a path names in the schema: "object", "list" or "leaf", or null for nothing. */
   kindOf(path) {
-    let typ = this.current.file.schema.root;
-    let item = null;
-    let kind = "object";
-    for (const seg of path ? path.split(".") : []) {
-      if (item) {
-        if (!/^-?\d+$/.test(seg)) return null;
-        kind = item.kind === "object" ? "object" : "leaf";
-        typ = item.type;
-        item = null;
-        continue;
-      }
-      const f = typ?.field(seg);
-      if (!f) return null;
-      if (f.kind === "list") {
-        item = f.item;
-        kind = "list";
-      } else if (f.kind === "object") {
-        typ = f.type;
-        kind = "object";
-      } else kind = "leaf";
-    }
-    return kind;
+    if (!path) return "object";
+    const f = this.current.file.schema.field(path);
+    if (!f) return null;
+    return f.kind === "list" || f.kind === "object" ? f.kind : "leaf";
   }
 
   /** Follow a stored path: open the item it names, in its list's tree view. */

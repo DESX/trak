@@ -5,7 +5,7 @@
 // scrollbar maps to the whole list.
 
 import { Scroller } from "./scroll.js";
-import { contextMenu, descOf, firstLine, fmtInt, fmtStamp, font, h, hideTip, pattern, rendered, showText, store, textWidth, tooltip, typeName } from "./util.js";
+import { contextMenu, descOf, firstLine, fmtBytes, fmtInt, fmtStamp, font, gotoInput, h, hideTip, pattern, rendered, showText, store, textWidth, tooltip, typeName } from "./util.js";
 
 const ROW = 26;
 const CELL_BYTES = 300;
@@ -43,19 +43,13 @@ export class TableView {
     this.scroller = new Scroller({ label: "row", onChange: (p) => this.go(p, false), name: (p) => `row ${fmtInt(p)}` });
     this.wants = new Map(); // column key → the width its content wants
     this.count = h("span.count");
-    this.rowInput = h("input.row-input", { type: "text", inputMode: "numeric", placeholder: "row", "aria-label": "Go to row" });
-    const go = () => {
-      const n = parseInt(this.rowInput.value.replace(/[, _]/g, ""), 10);
-      if (Number.isFinite(n)) this.jump(n < 0 ? this.list.count + n : n);
-    };
-    this.rowInput.addEventListener("keydown", (e) => e.key === "Enter" && go());
     this.toolbar = h(
       "div.toolbar",
       {},
       this.app.crumbs(this.path, "table"),
       this.count,
       h("span.spacer"),
-      h("label.goto", {}, this.rowInput, h("button", { onclick: go }, "Go")),
+      gotoInput("row", (n) => this.jump(n < 0 ? this.list.count + n : n)).el,
       h("button", { onclick: (e) => this.columnsMenu(e), title: "Show hidden columns" }, "Columns"),
       h("button", { onclick: () => this.app.navigate(`items:${this.path}@${this.focusRow()}`), title: "Tree view at the selected row" }, "Tree view"),
     );
@@ -203,7 +197,7 @@ export class TableView {
         if (v?.text == null) continue;
         const [line, cut] = firstLine(v.text);
         t = textWidth(line, mono) + (c.field.kind === "enum" ? 10 : 0);
-        if (cut || v.leaf.len > CELL_BYTES) t += textWidth(` ▸ ${fmtBytesShort(v.leaf.len)}`, small) + 4;
+        if (cut || v.leaf.len > CELL_BYTES) t += textWidth(` ▸ ${fmtBytes(v.leaf.len)}`, small) + 4;
       }
       if (t > w) w = t;
     }
@@ -249,13 +243,9 @@ export class TableView {
     let x = 0;
     const place = (nodes, row) => {
       for (const n of nodes) {
-        const span = n.kids ? leafCols(n).length : 1;
-        this.head.append(this.headCell(n, row, depth, x, span));
-        if (n.kids) {
-          const keep = x;
-          place(n.kids, row + 1);
-          x = keep + span;
-        } else x += span;
+        this.head.append(this.headCell(n, row, depth, x, n.span));
+        if (n.kids) place(n.kids, row + 1); // moves x on by the group's span
+        else x += n.span;
       }
     };
     place(tree, 0);
@@ -616,7 +606,7 @@ export class TableView {
       el.append(h("span", {}, line));
       if (more) {
         el.classList.add("expand");
-        el.append(h("span.more", {}, ` ▸ ${fmtBytesShort(v.leaf.len)}`));
+        el.append(h("span.more", {}, ` ▸ ${fmtBytes(v.leaf.len)}`));
         el.title = "Click to expand";
         el.addEventListener("click", () => showText(`${v.leaf.path} (${fmtInt(v.leaf.len)} bytes)`, () => v.leaf.text(4 << 20)));
       }
@@ -683,25 +673,6 @@ function rank(order, name) {
   return i < 0 ? 1e9 : i;
 }
 
-function leafCols(n) {
-  return n.kids ? n.kids.flatMap(leafCols) : [n.col];
-}
-
 function countLeaves(c) {
   return c.children ? c.children.reduce((s, k) => s + countLeaves(k), 0) : 1;
-}
-
-function findCol(cols, key) {
-  for (const c of cols) {
-    if (c.key === key) return c;
-    if (c.children) {
-      const x = findCol(c.children, key);
-      if (x) return x;
-    }
-  }
-  return null;
-}
-
-function fmtBytesShort(n) {
-  return n < 1000 ? `${n} B` : n < 1e6 ? `${(n / 1000).toFixed(1)} KB` : `${(n / 1e6).toFixed(1)} MB`;
 }

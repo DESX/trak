@@ -2,7 +2,7 @@
 // folded to their first line, footers are dimmed, and each footer's path opens that item.
 
 import { Scroller } from "./scroll.js";
-import { fmtInt, h, rendered } from "./util.js";
+import { fmtInt, gotoInput, h, rendered } from "./util.js";
 
 const SHOWN = 12; // appends drawn at once
 const PREVIEW = 240;
@@ -29,16 +29,12 @@ export class LogView {
 
   async init() {
     this.scroller = new Scroller({ label: "version", onChange: (p) => this.go(p + 1, false), name: (p) => `version ${fmtInt(p + 1)}` });
-    this.input = h("input.version-input", { type: "text", inputMode: "numeric", "aria-label": "Version" });
-    const go = () => {
-      const n = parseInt(this.input.value.replace(/[, _]/g, ""), 10);
-      if (Number.isFinite(n)) this.jump(n);
-    };
-    this.input.addEventListener("keydown", (e) => e.key === "Enter" && go());
+    const goto = gotoInput("version", (n) => this.jump(n));
+    this.input = goto.input;
     this.label = h("span.count");
     this.body = h("div.log");
     this.el.append(
-      h("div.toolbar", {}, h("span.crumbs", {}, h("b", {}, "log")), this.label, h("span.spacer"), h("label.goto", {}, "version ", this.input, h("button", { onclick: go }, "Go"))),
+      h("div.toolbar", {}, h("span.crumbs", {}, h("b", {}, "log")), this.label, h("span.spacer"), goto.el),
       h("div.log-main", {}, h("div.log-wrap", {}, this.body), this.scroller.el),
     );
     this.scroller.attach(this.el);
