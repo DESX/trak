@@ -494,7 +494,7 @@ func (f *File) indexEnd(x *index, k uint64) (int64, error) {
 			next = x.jump
 		}
 		var err error
-		if x, err = f.index(next); err != nil {
+		if x, err = f.head(next); err != nil { // only k and the links are needed
 			return 0, err
 		}
 	}

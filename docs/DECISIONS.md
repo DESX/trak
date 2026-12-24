@@ -92,7 +92,7 @@ The three questions left for review were settled on 2026-12-24 by the build agen
 - Walking over index lines to find a version or a time reads only their headers, kept in a cache of their own.
 - The newest index line, which every lookup starts from, is kept apart from the cache.
 
-The same run now stays at about 80 MB. Reads at Bittle's scale take the same time. A writer touching 2,000 lists between two index lines is about 20% slower, and one shaped like Bittle's is as fast and peaks 35% lower.
+The same run now stays at about 80 MB. Reads at Bittle's scale take the same time. A writer touching 2,000 lists between two index lines is about 10% slower, and one shaped like Bittle's is as fast and peaks 35% lower. A walk that only passes over a line checks its letters and header, not its nodes, so on a damaged file the damage shows when that line is read, and in `check`, rather than in the walk.
 
 **E31. An index line after 4000 appends, not 1000** (still at most 1 MiB). An index line rewrites the nodes of every list that changed since the one before. In a file of 50 sessions with eight lists each and small events, Bittle's shape, that made the index 78 bytes per event, as much as the payload. At 4000 it is 23, and the file is 21% smaller. Files with large events, such as Sophie's, are unchanged: 1 MiB comes first there. The cost is a longer stretch after the last index line for a reader to read when it opens: at worst 4000 small appends, 11 ms in Go and 33 ms in the JS reader after making its line parsing cheaper. Readers don't depend on where index lines are, so files written either way read the same everywhere.
 
