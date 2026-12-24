@@ -27,6 +27,9 @@ func (f *File) Refresh() (bool, error) {
 	}
 	before := f.Version()
 	if st.Size() <= f.Size() {
+		f.mu.Lock()
+		f.seen = st.Size() // a writer may have cut off a torn append
+		f.mu.Unlock()
 		return false, nil
 	}
 	if err := f.advance(st.Size()); err != nil {
@@ -155,7 +158,7 @@ func (f *File) skip(v uint64, under string) (uint64, error) {
 	if err != nil {
 		return v, err
 	}
-	return p.Version + 1, nil
+	return max(v, p.Version+1), nil // a damaged index could lead back
 }
 
 // indexKey returns a string that, from one index line to a later one, changes if

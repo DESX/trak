@@ -421,8 +421,13 @@ func (o *Object) list(f *Field) (*List, error) {
 			l.ends = l.ends[:len(l.ends)-1]
 		}
 	}
-	l.removed, err = v.f.removedItems(v.st, l.path, l.e.marks, marks, v.pos)
-	return l, err
+	if l.removed, err = v.f.removedItems(v.st, l.path, l.e.marks, marks, v.pos); err != nil {
+		return nil, err
+	}
+	if n := len(l.removed); n > 0 && l.removed[n-1] >= l.Count() {
+		return nil, formatErr(v.pos, "index: %s has no item %d to remove", l.path, l.removed[n-1])
+	}
+	return l, nil
 }
 
 // Field returns the list's field.
@@ -499,6 +504,9 @@ func (l *List) Item(m int64) (any, error) {
 // entry finds item m. page, if given, keeps the last index page read.
 func (l *List) entry(m uint64, page *cachedPage) (itemEnt, error) {
 	if m >= l.indexed {
+		if m >= l.Count() {
+			return itemEnt{}, formatErr(l.v.pos, "index: %s has no item %d", l.path, m)
+		}
 		return itemEnt{end: l.ends[m-l.indexed]}, nil
 	}
 	if page == nil {
@@ -510,6 +518,9 @@ func (l *List) entry(m uint64, page *cachedPage) (itemEnt, error) {
 			return itemEnt{}, err
 		}
 		page.n, page.items = m/fanout, items
+	}
+	if m%fanout >= uint64(len(page.items)) {
+		return itemEnt{}, formatErr(l.v.pos, "index: item %d of %s is missing", m, l.path)
 	}
 	return page.items[m%fanout], nil
 }

@@ -99,12 +99,13 @@ func openWriter(fh *os.File, name, schema string, opt *Options) (*Writer, error)
 		if err == nil {
 			err = w.advance(size)
 		}
-		if err != nil {
-			// A crash while the file was being created leaves part of its first
-			// lines, and nothing to lose.
-			if !unfinished(fh, size) || schema == "" {
-				return nil, err
-			}
+		if err == nil && w.st == nil {
+			err = formatErr(firstRecord, "the file has no schema")
+		}
+		// A crash while the file was being created leaves part of its first lines,
+		// and nothing to lose.
+		if err != nil && (schema == "" || !unfinished(fh, size)) {
+			return nil, err
 		}
 	}
 	w.writer = true
@@ -126,24 +127,27 @@ func openWriter(fh *os.File, name, schema string, opt *Options) (*Writer, error)
 		}
 		return w, nil
 	}
-	if w.st.size < size {
-		// Cut off a torn append, but never whole ones that can't be read.
-		if err := w.damage(size); err != nil {
-			return nil, err
-		}
-		if err := fh.Truncate(w.st.size); err != nil {
-			return nil, err
-		}
+	// Cut off a torn append, but never whole ones that can't be read, and nothing if
+	// the schema can't follow the file's.
+	if err := w.damage(); err != nil {
+		return nil, err
 	}
-	w.out.size = w.st.size
+	var next *Schema
 	if schema != "" && schema != w.Schema().Text {
-		next, err := ParseSchema(schema)
-		if err != nil {
+		if next, err = ParseSchema(schema); err != nil {
 			return nil, err
 		}
 		if err := next.extend(w.Schema()); err != nil {
 			return nil, err
 		}
+	}
+	if w.st.size < size {
+		if err := fh.Truncate(w.st.size); err != nil {
+			return nil, err
+		}
+	}
+	w.out.size = w.st.size
+	if next != nil {
 		if err := w.writeSchema("", schema, w.st.size); err != nil {
 			return nil, err
 		}
@@ -151,7 +155,8 @@ func openWriter(fh *os.File, name, schema string, opt *Options) (*Writer, error)
 	return w, nil
 }
 
-// unfinished reports whether the file holds no complete record line at all.
+// unfinished reports whether the file holds no complete record line at all, nor a
+// damaged one.
 func unfinished(r io.ReaderAt, size int64) bool {
 	if size > 1<<20 {
 		return false
@@ -165,7 +170,7 @@ func unfinished(r io.ReaderAt, size int64) bool {
 		return false
 	}
 	for _, l := range strings.SplitAfter(s, "\n") {
-		if strings.HasSuffix(l, "\n") && isLineStart([]byte(l)) {
+		if l != "" && (strings.HasSuffix(l, "\n") && (isLineStart([]byte(l)) || closingMark([]byte(l)) >= 0) || hasRemains([]byte(l), 0)) {
 			return false
 		}
 	}
