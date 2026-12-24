@@ -56,6 +56,22 @@ A new format, trak 2.0. `trak convert` rewrites 1.2 files. See
   the viewer, with no change to the format or the Go API. Reading a long list the first time
   is about a fifth faster. See [docs/SIMPLIFY.md](docs/SIMPLIFY.md).
 
+### Fixed
+
+Found by an independent review; the first four could lose data.
+
+- A writer no longer cuts whole records off after a damaged one: it refuses the file
+  (DECISIONS E38). `File.Damage` tells a reader that a file holds more than it shows, and
+  the `trak` commands warn. Finding the damage takes one walk, not one per later record.
+- `trak convert` refuses a damaged 1.2 file, where it dropped every event after the damage
+  without a word, and reports the bytes of an unfinished append it leaves out (E39).
+- `Bulk` ends when fn panics. Appends after it were held in memory and reported as written.
+- `Together` drops the group when a write in it failed, even if fn passes over the error.
+- JS: a slow read from before a refresh no longer puts the old end of the file in the cache.
+- Items keep the default of a field when a later schema drops it (E40).
+- An `opt` object newer than an item is absent from it, also if its fields have defaults (E41).
+- A first append dated before 1970 keeps its time.
+
 ### Removed
 
 - Writer policies, and per-object version numbers.
