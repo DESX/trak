@@ -79,7 +79,10 @@ type decoder struct {
 func (d *decoder) object(t *Type, rel string, sv reflect.Value) error {
 	o := d.o
 	for _, gf := range goFields(sv.Type()) {
-		fv := sv.FieldByIndex(gf.index)
+		fv, ok := fieldAt(sv, gf.index)
+		if !ok {
+			continue
+		}
 		if err := gf.check(fv.Type()); err != nil {
 			return err
 		}
@@ -237,7 +240,7 @@ func setLeaf(fv reflect.Value, b []byte, present bool, path string) error {
 		n, err := strconv.ParseInt(s, 10, 64)
 		if err != nil {
 			x, ferr := strconv.ParseFloat(s, 64)
-			if ferr != nil || x != math.Trunc(x) || math.Abs(x) > 1<<63 {
+			if ferr != nil || x != math.Trunc(x) || x < -(1<<63) || x >= 1<<63 {
 				return bad()
 			}
 			n = int64(x)
@@ -290,7 +293,10 @@ func structMap(t *Type, sv reflect.Value, prefix string) (map[string]any, error)
 			}
 			continue
 		}
-		fv := sv.FieldByIndex(gf.index)
+		fv, err := sv.FieldByIndexErr(gf.index)
+		if err != nil {
+			continue // in an embedded struct pointer that is nil: absent
+		}
 		if f.Kind == KindList {
 			if !fv.IsZero() {
 				return nil, valueErr("%s%s is a list; append its items separately", prefix, f.Name)
@@ -320,6 +326,24 @@ func structMap(t *Type, sv reflect.Value, prefix string) (map[string]any, error)
 		m[f.Name] = fv.Interface()
 	}
 	return m, nil
+}
+
+// fieldAt returns a field of a struct being filled, making the embedded struct
+// pointers on the way to it.
+func fieldAt(sv reflect.Value, index []int) (reflect.Value, bool) {
+	for i, x := range index {
+		if i > 0 && sv.Kind() == reflect.Pointer {
+			if sv.IsNil() {
+				if !sv.CanSet() {
+					return reflect.Value{}, false // an unexported embedded pointer
+				}
+				sv.Set(reflect.New(sv.Type().Elem()))
+			}
+			sv = sv.Elem()
+		}
+		sv = sv.Field(x)
+	}
+	return sv, true
 }
 
 // asStruct returns v as a struct value, if it is a struct or points to one.

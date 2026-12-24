@@ -486,18 +486,25 @@ func (w *Writer) Together(fn func(g *Group) error) error {
 	w.File.mu.Unlock()
 	size := w.out.length()
 	w.group = g
+	kept := false
+	defer func() { // also when fn panics
+		g.done, w.group = true, nil
+		if !kept {
+			if cerr := w.out.cut(size); cerr != nil {
+				w.fail(cerr)
+			}
+			w.forget(size)
+		}
+	}()
 	err = fn(g)
 	g.done, w.group = true, nil
 	if err == nil && g.last != nil {
 		err = w.finish(g)
 	}
 	if err != nil {
-		if cerr := w.out.cut(size); cerr != nil {
-			w.fail(cerr)
-		}
-		w.forget(size)
 		return err
 	}
+	kept = true
 	return nil
 }
 
@@ -639,7 +646,7 @@ func (w *Writer) leaf(f *Field, rel string, val any) error {
 	case []byte:
 		s, num = x, false
 	case bool:
-		if !f.Bool {
+		if f.Kind != KindEnum {
 			return valueErr("%s is a %s, not a bool", rel, typeExprOf(f))
 		}
 		s, num = []byte(strconv.FormatBool(x)), false
@@ -653,6 +660,11 @@ func (w *Writer) leaf(f *Field, rel string, val any) error {
 		s = strconv.AppendUint(nil, uint64(x), 10)
 	case uint64:
 		s = strconv.AppendUint(nil, x, 10)
+	case float32:
+		if math.IsNaN(float64(x)) || math.IsInf(float64(x), 0) {
+			return valueErr("%s: %v is not a num", rel, x)
+		}
+		s = strconv.AppendFloat(nil, float64(x), 'g', -1, 32)
 	case float64:
 		if math.IsNaN(x) || math.IsInf(x, 0) {
 			return valueErr("%s: %v is not a num", rel, x)
@@ -671,7 +683,9 @@ func (w *Writer) leaf(f *Field, rel string, val any) error {
 			return w.leaf(f, rel, rv.Int())
 		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 			return w.leaf(f, rel, rv.Uint())
-		case reflect.Float32, reflect.Float64:
+		case reflect.Float32:
+			return w.leaf(f, rel, float32(rv.Float()))
+		case reflect.Float64:
 			return w.leaf(f, rel, rv.Float())
 		case reflect.Slice:
 			if rv.Type().Elem().Kind() == reflect.Uint8 {
@@ -778,7 +792,7 @@ func (o *output) cut(size int64) error {
 	o.size = size
 	if size >= disk {
 		o.held = o.held[:size-disk]
-		return nil
+		return o.fh.Truncate(disk) // a flush that failed may have written part
 	}
 	o.held = o.held[:0]
 	return o.fh.Truncate(size)

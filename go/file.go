@@ -897,6 +897,10 @@ func (f *File) damage(size int64) error {
 	if err != nil {
 		return err
 	}
+	// Follow the records that chain on from the last valid one. Lines of a group
+	// that go on are passed over: if the group never ends, it is torn, and cut
+	// off whole; if a line ends it, that line is what is wrong.
+	next := from
 	for at := 0; at < len(tail); {
 		n := bytes.IndexByte(tail[at:], '\n') + 1
 		if n == 0 {
@@ -907,9 +911,10 @@ func (f *File) damage(size int64) error {
 		if !isLineStart(line) {
 			continue
 		}
-		if r, err := parseLine(line, from+int64(at), firstRecord); err == nil && r.Start == from {
+		if r, err := parseLine(line, from+int64(at), firstRecord); err == nil && r.Start == next {
 			if r.More {
-				return nil // an unfinished group, cut off whole
+				next = r.End
+				continue
 			}
 			if err := f.moveTo(r.End, 0, nil); err != nil {
 				return err
