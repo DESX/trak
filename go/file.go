@@ -509,8 +509,9 @@ func (f *File) moveTo(end, lo int64, data []byte) (err error) {
 		recs = append(recs, r)
 		e = r.Start
 	}
-	st := f.st
-	if tree != nil {
+	var st *state
+	switch {
+	case tree != nil:
 		if err := f.checkBefore(tree); err != nil {
 			return err
 		}
@@ -519,23 +520,23 @@ func (f *File) moveTo(end, lo int64, data []byte) (err error) {
 		}
 		keep(f, &f.indexes, tree.End, tree)
 		st = newState(tree, tree.End)
-	} else if st == nil {
+	case f.st == nil:
 		if recs[len(recs)-1].kind != recSchema {
 			return formatErr(firstRecord, "the file must start with its schema")
 		}
 		st = newState(nil, firstRecord)
+	default:
+		st = f.st.fork() // so that f.st stays whole if a record fails
 	}
-	for i := len(recs) - 1; i >= 0 && err == nil; i-- {
-		if err = f.apply(st, recs[i]); err == nil && i == 0 && recs[i].kind == recAppend {
-			_, err = f.body(recs[i])
+	for i := len(recs) - 1; i >= 0; i-- {
+		if err := f.apply(st, recs[i]); err != nil {
+			return err
 		}
 	}
-	if err != nil {
-		if st == f.st { // rebuild what the failed records touched
-			f.st, f.schemas = nil, schemas
-			f.moveTo(floor, 0, nil)
+	if len(recs) > 0 && recs[0].kind == recAppend {
+		if _, err := f.body(recs[0]); err != nil {
+			return err
 		}
-		return err
 	}
 	f.st = st
 	return nil
