@@ -1018,9 +1018,11 @@ func (f *File) Damage() error {
 //
 // A crash leaves the first part of a write: whole records, which are all valid, then
 // part of one. So the file is damaged if a whole record comes after bytes that are
-// none. A torn append's own text may hold lines that look like records, though: a
-// line counts if its version is later than any before it, which copied from this
-// file it isn't. When in doubt the file is damaged, since cutting can't be undone.
+// none. A torn append's own text may hold lines that look like records, though: an
+// append or index line counts if its version is later than any before it, which copied
+// from this file it isn't. A schema's line counts whatever it links to, since that may
+// be the damaged one, unless it is a file's first. When in doubt the file is damaged,
+// since cutting can't be undone.
 func (f *File) damage(size int64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1040,31 +1042,62 @@ func (f *File) damage(size int64) error {
 		}
 		line := tail[at : at+n]
 		at += n
-		if !isLineStart(line) {
+		// A record can also stand behind other bytes on its line: one without a body,
+		// when the LF before it is damaged.
+		i := recordIn(line)
+		if i < 0 {
+			if at == len(tail) && isLineStart(line) {
+				_, err := parseLine(line, from+int64(at), firstRecord)
+				return err // the file ends in a whole line, so it isn't torn
+			}
 			continue
 		}
-		r, err := parseLine(line, from+int64(at), firstRecord)
+		r, err := parseLine(line[i:], from+int64(at), firstRecord)
 		switch {
 		case err != nil:
 			if at == len(tail) {
-				return err // the file ends in a whole line, so it isn't torn
+				return err
 			}
-		case r.Start == next && r.More:
+		case i == 0 && r.Start == next && r.More:
 			next, version = r.End, r.Version
-		case r.Start == next:
+		case i == 0 && r.Start == next:
 			if err := f.moveTo(r.End, 0, nil, map[int64]bool{}); err != nil {
 				return err
 			}
 			next, version = r.End, f.st.version()
-		case r.kind == recSchema && f.follows(r), r.kind != recSchema && r.Version > version:
+		case r.kind == recSchema && !(len(r.vals) == 1 && r.vals[0] == 0), r.kind != recSchema && r.Version > version:
 			return formatErr(next, "the file is damaged here: a whole record follows at byte %d", r.Footer)
 		}
 	}
 	return nil
 }
 
-// follows reports whether a schema's line links to the last schema known.
-func (f *File) follows(r *record) bool {
-	return len(r.vals) == 1 && r.vals[0] > 0 && r.vals[0] <= uint64(r.Start) &&
-		r.Start-int64(r.vals[0]-1) == f.schemas[len(f.schemas)-1].end
+// recordIn returns where a record's line starts in a line that ends like one, with
+// its closing mark and letters: at the last opening mark before them. It returns -1
+// if there is none.
+func recordIn(line []byte) int {
+	n := closingMark(line)
+	if n < 0 {
+		return -1
+	}
+	head := line[:n]
+	return max(bytes.LastIndex(head, []byte("==[ ")), bytes.LastIndex(head, []byte("=&[ ")), bytes.LastIndex(head, []byte("##[ ")))
 }
+
+// closingMark returns where the " ]==" or " ]##" is that ends a line but for its
+// letters, or -1.
+func closingMark(line []byte) int {
+	n := len(line)
+	if n > 0 && line[n-1] == '\n' {
+		n--
+	}
+	for n > 0 && isLetter(line[n-1]) {
+		n--
+	}
+	if h := line[:n]; bytes.HasSuffix(h, []byte(" ]==")) || bytes.HasSuffix(h, []byte(" ]##")) {
+		return n - 4
+	}
+	return -1
+}
+
+func isLetter(c byte) bool { return c|0x20 >= 'a' && c|0x20 <= 'z' }

@@ -91,6 +91,50 @@ func TestDamageBeforeSchema(t *testing.T) {
 	refused(t, name)
 }
 
+// With two new schemas after the damage, the second links to the first, which may be
+// the damaged one.
+func TestDamageBeforeTwoSchemas(t *testing.T) {
+	name := temp(t)
+	w := create(t, name, countSchema, 1000)
+	app(t, w, "a", 1)
+	w.Close()
+	next := func(field string) string {
+		return strings.Replace(countSchema, "  t:", "  "+field+": list(str),\n  t:", 1)
+	}
+	b := func() []byte { b, _ := os.ReadFile(name); return b }
+	mark := []byte("##[ schema ]##")
+	create(t, name, next("b"), 1000).Close()
+	one := b()
+	line := bytes.LastIndex(one, mark)
+	lf := len(one) - 1
+	create(t, name, strings.Replace(next("b"), "  t:", "  c: list(str),\n  t:", 1), 1000).Close()
+	two := b()
+	for at := line; at <= lf; at++ {
+		c := bytes.Clone(two)
+		c[at] = '~'
+		os.WriteFile(name, c, 0o644)
+		refused(t, name)
+	}
+
+	// With its LF damaged, the first schema's line takes in the removal after it, which
+	// has no body. More may follow: a schema, or a torn append.
+	os.WriteFile(name, one, 0o644)
+	w = create(t, name, "", 1000)
+	if _, err := w.Remove("a.0"); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	removed := b()
+	create(t, name, strings.Replace(next("b"), "  t:", "  c: list(str),\n  t:", 1), 1000).Close()
+	for what, c := range map[string][]byte{"schema": b(), "torn": append(removed, "a: 1"...), "end": removed} {
+		t.Run(what, func(t *testing.T) {
+			c[lf] = '~'
+			os.WriteFile(name, c, 0o644)
+			refused(t, name)
+		})
+	}
+}
+
 // A torn append whose text holds lines copied from the file is still torn.
 func TestTornTextLikeRecords(t *testing.T) {
 	name := temp(t)
