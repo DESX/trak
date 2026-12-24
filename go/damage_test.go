@@ -421,3 +421,19 @@ func TestTornTextOfManyRecords(t *testing.T) {
 		})
 	}
 }
+
+// A schema that can't follow the file's is refused before a torn append is cut off.
+func TestRefusedSchemaChangesNothing(t *testing.T) {
+	name := temp(t)
+	create(t, name, countSchema, 1000).Close()
+	b, _ := os.ReadFile(name)
+	b = append(b, "a: 2"...)
+	os.WriteFile(name, b, 0o644)
+	if w, err := OpenWriter(name, "root r {\n  t: list(text),\n}\n", nil); err == nil {
+		w.Close()
+		t.Fatal("a schema that drops a list was taken")
+	}
+	if got, _ := os.ReadFile(name); !bytes.Equal(got, b) {
+		t.Errorf("the file has %d bytes, it had %d", len(got), len(b))
+	}
+}

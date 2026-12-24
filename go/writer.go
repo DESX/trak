@@ -127,24 +127,27 @@ func openWriter(fh *os.File, name, schema string, opt *Options) (*Writer, error)
 		}
 		return w, nil
 	}
-	if w.st.size < size {
-		// Cut off a torn append, but never whole ones that can't be read.
-		if err := w.damage(); err != nil {
-			return nil, err
-		}
-		if err := fh.Truncate(w.st.size); err != nil {
-			return nil, err
-		}
+	// Cut off a torn append, but never whole ones that can't be read, and nothing if
+	// the schema can't follow the file's.
+	if err := w.damage(); err != nil {
+		return nil, err
 	}
-	w.out.size = w.st.size
+	var next *Schema
 	if schema != "" && schema != w.Schema().Text {
-		next, err := ParseSchema(schema)
-		if err != nil {
+		if next, err = ParseSchema(schema); err != nil {
 			return nil, err
 		}
 		if err := next.extend(w.Schema()); err != nil {
 			return nil, err
 		}
+	}
+	if w.st.size < size {
+		if err := fh.Truncate(w.st.size); err != nil {
+			return nil, err
+		}
+	}
+	w.out.size = w.st.size
+	if next != nil {
 		if err := w.writeSchema("", schema, w.st.size); err != nil {
 			return nil, err
 		}
