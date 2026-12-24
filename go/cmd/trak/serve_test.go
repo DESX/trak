@@ -289,3 +289,45 @@ func TestServeOld(t *testing.T) {
 		t.Errorf("cache holds %v, want only the newest copy", copies)
 	}
 }
+
+// A damaged file says so: a 1.2 one can't be shown, and a 2.0 one is listed as damaged.
+func TestServeDamaged(t *testing.T) {
+	dir := t.TempDir()
+	old, err := os.ReadFile(filepath.Join("..", "..", "internal", "convert", "testdata", "001-ci.trak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := bytes.Index(old, []byte("\n==[ ")) + 1
+	old[first] = '~' // the first append's line
+	if err := os.WriteFile(filepath.Join(dir, "old.trak"), old, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cur := vector(t)
+	last := bytes.LastIndex(cur, []byte("\n==[ ")) + 1
+	cur[last+bytes.IndexByte(cur[last:], ']')] = '~' // the last append's line, which is whole
+	if err := os.WriteFile(filepath.Join(dir, "new.trak"), cur, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := newServer(dir, t.TempDir())
+	defer s.old.busy.Wait()
+	var res *http.Response
+	for i := 0; i < 500; i++ {
+		if res = fetch(t, s, "GET", "/viewer/api/read?path=old.trak&r=", nil); res.StatusCode != http.StatusServiceUnavailable {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	body, _ := io.ReadAll(res.Body)
+	if res.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(body), "damaged") {
+		t.Errorf("a damaged 1.2 file: %d %s", res.StatusCode, body)
+	}
+	var l listing
+	if err := json.NewDecoder(fetch(t, s, "GET", "/viewer/api/files", nil).Body).Decode(&l); err != nil || len(l.Files) != 2 {
+		t.Fatalf("listing %+v, %v", l.Files, err)
+	}
+	for _, f := range l.Files {
+		if !strings.Contains(f.Error, "damaged") {
+			t.Errorf("%s is listed with desc %q, error %q", f.Name, f.Desc, f.Error)
+		}
+	}
+}

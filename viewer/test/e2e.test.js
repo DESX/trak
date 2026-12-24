@@ -14,7 +14,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -44,6 +44,20 @@ if (!data) {
   // A trak 1.2 file, which the server shows through a 2.0 copy.
   mkdirSync(join(data, "old"));
   copyFileSync(join(repo, "go", "internal", "convert", "testdata", "004-nested.trak"), join(data, "old", "nested.trak"));
+  // Damaged files: one byte changed in an append's line, in 2.0 and in 1.2.
+  mkdirSync(join(data, "bad"));
+  let s = "trak 2.0\nroot r {\n  a: list(num),\n}\n##[ schema ]##bBA\n";
+  for (let i = 0; i < 3000; i++) {
+    const vlq = (n) => (n < 26 ? String.fromCharCode(65 + n) : null);
+    const body = `a: ${i}\n`;
+    const stamp = new Date(Date.UTC(2026, 0, 2) + i * 1000).toISOString().replace(/[-:]/g, "");
+    s += `${body}==[ a.${i} ${i + 1} ${stamp} ]==${vlq(body.length)}${vlq(String(i).length)}\n`;
+  }
+  s = s.replace("==[ a.100 ", "~=[ a.100 ");
+  writeFileSync(join(data, "bad", "damaged.trak"), s);
+  const old = readFileSync(join(repo, "go", "internal", "convert", "testdata", "001-ci.trak"));
+  old[old.indexOf("\n==[ ") + 1] = 126;
+  writeFileSync(join(data, "bad", "old-damaged.trak"), old);
 }
 
 before(async () => {
@@ -147,6 +161,27 @@ describe("viewer", () => {
     await p.waitForSelector(".line >> text=items", { timeout: 30_000 });
     assert.ok(await p.evaluate(() => window.trakApp.current.file.version > 0));
     assert.deepEqual(p.errors.filter((e) => !e.includes("503")), []);
+    await p.close();
+  });
+
+  test("says plainly when a file is damaged", { skip: !readdirSync(data).includes("bad") }, async () => {
+    const p = await page();
+    await p.goto(`${base}#f=bad%2Fdamaged.trak`);
+    await p.waitForSelector("#notice:not([hidden])", { timeout: 10_000 });
+    const notice = await p.textContent("#notice");
+    assert.match(notice, /damaged at byte [\d,]+, so only part of it is shown: the 100 versions before the damage/);
+    assert.equal(await p.evaluate(() => window.trakApp.current.file.version), 100);
+    // A damaged 1.2 file can't be converted, and the viewer says why instead of waiting.
+    await p.goto(`${base}#f=bad%2Fold-damaged.trak`);
+    await p.waitForFunction(() => /can't be shown/.test(document.querySelector("#status .info").textContent), null, { timeout: 30_000 });
+    const status = await p.textContent("#status .info");
+    assert.match(status, /trak 1\.2 file can't be shown, because it can't be converted to 2\.0: .*damaged/);
+    // The picker lists the damaged 2.0 file as damaged.
+    await p.click("#add");
+    await p.click(".menu >> text=On the server…");
+    await p.click(".picker-list button.dir >> text=bad/");
+    await p.waitForSelector(".picker-list .pick-desc.error");
+    assert.match(await p.textContent(".picker-list .file:has-text('damaged.trak') .pick-desc"), /damaged/);
     await p.close();
   });
 

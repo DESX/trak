@@ -169,6 +169,7 @@ class App {
     this.setStatus(`Opening ${name}…`);
     const file = await TrakFile.open(await source(), { log: (r) => this.logRequest(r) });
     const o = { key, name, file, tabs: [], active: null, openMs: performance.now() - t0 };
+    await this.checkDamage(o);
     if (!key.startsWith("local:")) {
       this.descs[key] = file.schema.desc || file.schema.root.desc;
       store("trak.descs", this.descs);
@@ -201,6 +202,7 @@ class App {
       try {
         return await ServeSource.open(`${API}/read`, path);
       } catch (e) {
+        if (e.status === 422) throw new Error(e.message.replace(/^.*? 422 /, "")); // a 1.2 file that can't be converted
         if (e.status !== 503 || new URLSearchParams(location.hash.slice(1)).get("f") !== path) throw e;
         this.setStatus(`${path}: ${e.message.replace(/^.*?503 /, "")}`);
         await new Promise((r) => setTimeout(r, wait));
@@ -374,12 +376,27 @@ class App {
     this.status.classList.toggle("error", error);
   }
 
+  // Whole records after bytes that aren't one: the file is damaged, and what is
+  // shown ends before the damage. Bytes after the last record that hold none are a
+  // torn append, which a crash leaves, and lose nothing finished.
+  async checkDamage(o) {
+    const f = o.file;
+    o.damage = f.blocks.size > f.size ? await f.damage() : null;
+  }
+
   drawStatus() {
     const o = this.current;
+    const notice = document.getElementById("notice");
+    notice.hidden = !o?.damage;
     if (!o) return;
     const f = o.file;
-    const torn = f.blocks.size - f.size;
-    this.setStatus(`${f.magic} · ${fmtBytes(f.size)} · ${fmtInt(f.version)} versions · opened in ${o.openMs.toFixed(0)} ms${torn > 0 ? ` · ${fmtInt(torn)} bytes of torn tail ignored` : ""}`);
+    const rest = f.blocks.size - f.size;
+    if (o.damage) {
+      notice.textContent = `This file is damaged at byte ${fmtInt(f.size)}, so only part of it is shown: the ${fmtInt(f.version)} versions before the damage. The ${fmtBytes(rest)} after it hold more records, which can't be read.`;
+      notice.title = o.damage.message;
+    }
+    const tail = rest <= 0 ? "" : o.damage ? ` · damaged, ${fmtBytes(rest)} not shown` : ` · ${fmtInt(rest)} bytes of torn tail ignored`;
+    this.setStatus(`${f.magic} · ${fmtBytes(f.size)} · ${fmtInt(f.version)} versions · opened in ${o.openMs.toFixed(0)} ms${tail}`, !!o.damage);
   }
 
   logRequest(r) {
@@ -426,10 +443,11 @@ class App {
     if (!o || this.polling) return;
     this.polling = true;
     try {
-      if (await o.file.refresh()) {
-        this.drawStatus();
-        await Promise.all(o.tabs.map((t) => t.view.refresh?.()));
-      } else this.drawStatus();
+      const size = o.file.blocks.size;
+      const changed = await o.file.refresh();
+      if (o.file.blocks.size !== size) await this.checkDamage(o);
+      this.drawStatus();
+      if (changed) await Promise.all(o.tabs.map((t) => t.view.refresh?.()));
     } catch (e) {
       this.setStatus(String(e.message ?? e), true);
     } finally {

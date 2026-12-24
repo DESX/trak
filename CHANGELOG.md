@@ -71,6 +71,10 @@ Found by an independent review; the first four could lose data.
 - Items keep the default of a field when a later schema drops it (E40).
 - An `opt` object newer than an item is absent from it, also if its fields have defaults (E41).
 - A first append dated before 1970 keeps its time.
+- JS: finding the end of a damaged file takes one walk, as in Go: 18 s to 0.2 s at most on
+  3,000 appends. `TrakFile.damage()` says what is wrong, as `File.Damage` does. The viewer
+  shows a notice on a damaged file, with how much of it is shown, and marks it in the
+  picker. A damaged 1.2 file gets a plain refusal instead of a wait (DECISIONS E42).
 
 ### Removed
 

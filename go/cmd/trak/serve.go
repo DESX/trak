@@ -191,7 +191,10 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 // describe returns a file's description from its schema.
 func (s *server) describe(name string) (desc, problem string) {
 	if isOld(name) {
-		copy, msg := s.old.copyOf(name) // starts the conversion, so it is ready sooner
+		copy, msg, failed := s.old.copyOf(name) // starts the conversion, so it is ready sooner
+		if failed {
+			return "", msg
+		}
 		if copy == "" {
 			return msg, ""
 		}
@@ -202,6 +205,9 @@ func (s *server) describe(name string) (desc, problem string) {
 		return "", err.Error()
 	}
 	defer f.Close()
+	if d := f.Damage(); d != nil {
+		return "", "damaged, so only the part before the damage is shown: " + d.Error()
+	}
 	sc := f.Schema()
 	if sc.Desc != "" {
 		return sc.Desc, ""
@@ -217,7 +223,11 @@ func (s *server) open(w http.ResponseWriter, r *http.Request, rel string) (*os.F
 		return nil, nil
 	}
 	if isOld(real) {
-		copy, msg := s.old.copyOf(real)
+		copy, msg, failed := s.old.copyOf(real)
+		if failed {
+			http.Error(w, msg, http.StatusUnprocessableEntity)
+			return nil, nil
+		}
 		if copy == "" {
 			w.Header().Set("Retry-After", "30")
 			http.Error(w, msg, http.StatusServiceUnavailable)

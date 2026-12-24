@@ -97,6 +97,11 @@ class Cache {
   }
 }
 
+/** Whether the line at s in data starts like a record: `==[`, `=&[` or `##[`. */
+function lineStart(data, s) {
+  return (data[s] === 61 || data[s] === 35) && (data[s + 1] === data[s] || (data[s] === 61 && data[s + 1] === 38)) && data[s + 2] === 91;
+}
+
 export class TrakFile {
   /** Open a file over a source. Options: { blockSize, maxBytes, log }. */
   static async open(source, opts = {}) {
@@ -175,8 +180,7 @@ export class TrakFile {
    * The records from `end` back to `floor`, newest first, stopping after one that
    * `stop` holds for. Reads ahead in growing pieces, past bodies it doesn't need.
    */
-  async back(end, floor, stop = () => false) {
-    const out = [];
+  async back(end, floor, stop = () => false, out = []) {
     let lo = end;
     let hi = end;
     let buf = null;
@@ -235,7 +239,9 @@ export class TrakFile {
 
   /** Move up to the last valid record at or before `size`. */
   async advance(size) {
+    this.seen = size;
     const floor = this.st?.size ?? FIRST;
+    const dead = new Set(); // ends of records that can't be the last one
     let chunk = 1 << 16;
     let first = null;
     for (let end = size; end > floor; ) {
@@ -245,9 +251,9 @@ export class TrakFile {
       while (e > 0) {
         const s = e < 2 ? 0 : data.lastIndexOf(10, e - 2) + 1;
         if (s === 0 && lo > floor) break; // the line may start before this piece
-        if ((data[s] === 61 || data[s] === 35) && (data[s + 1] === data[s] || (data[s] === 61 && data[s + 1] === 38)) && data[s + 2] === 91) {
+        if (lineStart(data, s) && !dead.has(lo + e)) {
           try {
-            return await this.moveTo(lo + e);
+            return await this.moveTo(lo + e, dead);
           } catch (err) {
             if (!(err instanceof Error) || !/Format|Schema|NotFound|Unsupported/.test(err.name)) throw err; // the source failed
             first ??= err;
@@ -261,15 +267,45 @@ export class TrakFile {
     if (!this.st && first) throw first;
   }
 
-  /** Make the record ending at `end` the last one, or throw and change nothing. */
-  async moveTo(end) {
-    const recs = await this.back(end, this.st?.size ?? FIRST, (r) => r.kind === "index");
-    if (recs[0].more) throw new FormatError("the group of appends isn't finished", recs[0].footer);
+  /**
+   * Make the record ending at `end` the last one, or throw and change nothing.
+   *
+   * When it throws, it adds to `dead` the ends of the records that can't be the last
+   * one for the same reason: those that chain back to what is wrong. Without that,
+   * looking for the end behind a damaged record would walk back to it from every
+   * record after, as many times as there are records.
+   */
+  async moveTo(end, dead = new Set()) {
+    const recs = []; // newest first
+    let bad = 0; // on failure, how many of recs, from the newest, are dead
+    try {
+      await this.follow(end, dead, recs, (n) => (bad = n));
+    } catch (err) {
+      dead.add(end);
+      for (const r of recs.slice(0, bad)) dead.add(r.end);
+      throw err;
+    }
+  }
+
+  async follow(end, dead, recs, setBad) {
+    const stop = (r) => {
+      setBad(recs.length);
+      if (r.kind === "index") return true;
+      if (dead.has(r.start)) throw new FormatError("the record that ends here doesn't follow from the start", r.start);
+      return false;
+    };
+    await this.back(end, this.st?.size ?? FIRST, stop, recs);
+    setBad(recs.length);
+    if (recs[0].more) {
+      setBad(0);
+      throw new FormatError("the group of appends isn't finished", recs[0].footer);
+    }
     let schemas = this.schemas;
     let st = this.st;
     let tree = null;
     if (recs[recs.length - 1].kind === "index") {
       tree = parseIndex(recs.pop());
+      setBad(recs.length);
       const [before] = (await this.back(tree.start, FIRST, (r) => r.kind !== "schema")).slice(-1);
       if (before?.kind !== "append" || before.more || before.version !== tree.version || before.ms !== tree.ms) {
         throw new FormatError(`the index line doesn't follow version ${tree.version}`, tree.start);
@@ -281,14 +317,15 @@ export class TrakFile {
       if (recs[recs.length - 1].kind !== "schema") throw new FormatError("the file must start with its schema", FIRST);
       st = new State(null, FIRST);
     } else st = st.clone(); // views may be reading the state
-    recs.reverse();
+    const order = [...recs].reverse(); // oldest first
     // Read what the checks need from the index at once, rather than list by list.
-    const lists = new Set(recs.filter((r) => r.kind === "append").map((r) => splitItem(r.path)?.[0]));
+    const lists = new Set(order.filter((r) => r.kind === "append").map((r) => splitItem(r.path)?.[0]));
     if (st.tree) {
       const root = schemas[schemas.length - 1].schema.root;
       await Promise.all([...lists].map((l) => l && !st.tail.has(l) && this.findList(st, root, l).catch(() => {})));
     }
-    for (const r of recs) {
+    for (const [i, r] of order.entries()) {
+      setBad(order.length - i); // this record and those after it
       if (r.start !== st.size) throw new FormatError("a gap before this record", r.start);
       if (r.kind === "schema") {
         if (st.open) throw new FormatError("a schema inside a group of appends", r.start);
@@ -296,9 +333,10 @@ export class TrakFile {
       } else await this.apply(st, r, schemas);
       st.size = r.end;
     }
-    const last = recs[recs.length - 1];
+    setBad(0);
+    const last = order[order.length - 1];
     if (last?.kind === "append") checkBody(last, await this.blocks.read(last.start, last.footer - last.start));
-    for (const r of recs) if (r.kind === "append") this.records.set(r.end, r);
+    for (const r of order) if (r.kind === "append") this.records.set(r.end, r);
     this.schemas = schemas;
     this.st = st;
   }
@@ -325,6 +363,69 @@ export class TrakFile {
     st.tail.set(r.list, t);
     st.recent.push(r);
     st.open = r.more;
+  }
+
+  /**
+   * What is wrong, if the file is damaged before its end so that this shows less than
+   * it holds: whole records follow the last one it could read. Null for a whole file,
+   * and for a torn append at the end, which a crash leaves and which loses nothing
+   * finished. About the file as it was opened or last refreshed.
+   *
+   * A crash leaves the first part of a write: whole records, then part of one. So the
+   * file is damaged if a whole record comes after bytes that are none. A torn append's
+   * own text may hold lines that look like records: a line counts if its version is
+   * later than any before it, which copied from this file it isn't.
+   */
+  async damage(piece = 1 << 20) {
+    const from = this.st?.size ?? FIRST;
+    const size = this.seen ?? 0;
+    // Follow the records that chain on from the last valid one. Lines of a group
+    // that go on are passed over: if the group never ends, it is torn; if a line ends
+    // it, that line is what is wrong. The tail is read in pieces, since the answer
+    // usually comes from its first lines.
+    let next = from;
+    let version = this.version;
+    let lo = from; // where buf starts
+    let buf = new Uint8Array(0);
+    for (let at = 0; ; ) {
+      let n = buf.indexOf(10, at) + 1;
+      if (n === 0) {
+        if (lo + buf.length >= size) return null; // no whole line left: torn, or nothing
+        const add = await this.blocks.read(lo + buf.length, Math.min(piece, size - lo - buf.length));
+        const joined = new Uint8Array(buf.length - at + add.length);
+        joined.set(buf.subarray(at));
+        joined.set(add, buf.length - at);
+        [lo, buf, at] = [lo + at, joined, 0];
+        continue;
+      }
+      const s = at;
+      at = n;
+      if (!lineStart(buf, s)) continue;
+      let r;
+      try {
+        r = parseLine(buf.subarray(s, at), lo + at);
+      } catch (err) {
+        if (!(err instanceof FormatError)) throw err;
+        if (lo + at === size) return err; // the file ends in a whole line, so it isn't torn
+        continue;
+      }
+      if (r.start === next && r.more) [next, version] = [r.end, r.version];
+      else if (r.start === next) {
+        try {
+          await this.moveTo(r.end);
+        } catch (err) {
+          return err;
+        }
+        [next, version] = [r.end, this.version];
+      } else if (r.kind === "schema" ? this.follows(r) : r.version > version) {
+        return new FormatError(`the file is damaged here: a whole record follows at byte ${r.footer}`, next);
+      }
+    }
+  }
+
+  /** Whether a schema's line links to the last schema known. */
+  follows(r) {
+    return r.vals.length === 1 && r.vals[0] > 0 && r.vals[0] <= r.start && r.start - (r.vals[0] - 1) === this.schemas[this.schemas.length - 1].end;
   }
 
   /** Look for new appends. Returns true if there are any. */

@@ -182,3 +182,49 @@ test("a slow read from before a refresh doesn't put the old end of the file back
   assert.equal(held.length, 0);
   await blocks.read(0, 64); // the block before the old end is still cached
 });
+
+/** A file of n appends to a list of numbers, as the Go writer makes it, one second apart. */
+function counts(n) {
+  let s = "trak 2.0\nroot r {\n  a: list(num),\n}\n##[ schema ]##bBA\n";
+  const t0 = Date.UTC(2026, 0, 2, 3, 4, 5);
+  for (let i = 0; i < n; i++) {
+    const body = `a: ${i}\n`;
+    const stamp = new Date(t0 + (i + 1) * 1000).toISOString().replace(/[-:]/g, "");
+    s += `${body}==[ a.${i} ${i + 1} ${stamp} ]==${encodeVLQ(body.length)}${encodeVLQ(String(i).length)}\n`;
+  }
+  return new TextEncoder().encode(s);
+}
+
+test("a damaged file shows what comes before the damage, says so, and opens in linear time", async () => {
+  const whole = counts(3000);
+  const text = new TextDecoder().decode(whole);
+  const line = text.indexOf("==[ a.100 101 ");
+  const last = text.lastIndexOf("==[ ");
+  for (const [what, at, version] of [
+    ["mark", line, 100],
+    ["path", line + 4, 100],
+    ["version", line + 11, 100],
+    ["time", line + 16, 100],
+    ["end", text.indexOf("\n", line), 100],
+    ["last", text.indexOf("]", last), 2999], // a whole line isn't torn
+  ]) {
+    const b = whole.slice();
+    b[at] = 126; // ~
+    const t0 = performance.now();
+    const f = await TrakFile.open(new BytesSource(b));
+    const ms = performance.now() - t0;
+    assert.equal(f.version, version, what);
+    assert.ok(ms < 1500, `${what}: opening took ${ms.toFixed(0)} ms`);
+    const d = await f.damage();
+    assert.ok(d, `${what}: no damage reported`);
+    assert.equal(String(await f.damage(7)), String(d), `${what}: read in small pieces`);
+    assert.equal((await f.get("a")).length, version, what);
+  }
+  // A whole file, and one torn in its last append, aren't damaged.
+  for (const b of [whole, whole.subarray(0, last + 9), whole.subarray(0, text.lastIndexOf("a: 2999"))]) {
+    const f = await TrakFile.open(new BytesSource(b));
+    assert.equal(await f.damage(), null);
+    assert.equal(await f.damage(7), null);
+    assert.ok(f.version >= 2998);
+  }
+});
