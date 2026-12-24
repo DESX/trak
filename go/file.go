@@ -241,13 +241,27 @@ func (f *File) lineAt(end, guess int64) (*record, error) {
 		if data[len(data)-1] != '\n' {
 			return nil, formatErr(end, "no record ends here")
 		}
-		if i := bytes.LastIndexByte(data[:len(data)-1], '\n'); i >= 0 || lo == firstRecord {
-			return parseLine(data[i+1:], end, firstRecord)
+		if r, whole, err := lastLine(data, lo, end); whole {
+			return r, err
 		}
 		if n > 256<<20 {
 			return nil, formatErr(end, "the line is too long")
 		}
 	}
+}
+
+// lastLine parses the line that ends b, the bytes of the file from lo to end. It
+// reports false if b doesn't hold the whole line.
+func lastLine(b []byte, lo, end int64) (r *record, whole bool, err error) {
+	if len(b) == 0 || b[len(b)-1] != '\n' {
+		return nil, false, nil
+	}
+	i := bytes.LastIndexByte(b[:len(b)-1], '\n')
+	if i < 0 && lo != firstRecord {
+		return nil, false, nil
+	}
+	r, err = parseLine(b[i+1:], end, firstRecord)
+	return r, true, err
 }
 
 // window reads lines from the end of the file back in large pieces, for walking
@@ -260,25 +274,33 @@ type window struct {
 
 const windowSize = 256 << 10
 
-// rawRecord is File.rawRecord through the window.
+// rawRecord is File.rawRecord through the window. It reads a new window when the
+// line isn't in this one, and the line alone when it is longer than a window.
 func (w *window) rawRecord(end int64) (*record, error) {
-	for try := 0; try < 2; try++ {
-		if n := end - w.lo; n > 0 && n <= int64(len(w.b)) && w.b[n-1] == '\n' {
-			if i := bytes.LastIndexByte(w.b[:n-1], '\n'); i >= 0 || w.lo == firstRecord {
-				return parseLine(w.b[i+1:n], end, firstRecord)
-			}
-		}
-		if end <= firstRecord || try > 0 {
-			break
-		}
+	if r, whole, err := w.line(end); whole {
+		return r, err
+	}
+	if end > firstRecord {
 		lo := max(end-windowSize, firstRecord)
 		b, err := w.f.read(lo, end-lo)
 		if err != nil {
 			return nil, err
 		}
 		w.lo, w.b = lo, b
+		if r, whole, err := w.line(end); whole {
+			return r, err
+		}
 	}
 	return w.f.rawRecord(end)
+}
+
+// line parses the line ending at end if the window holds all of it.
+func (w *window) line(end int64) (*record, bool, error) {
+	n := end - w.lo
+	if n <= 0 || n > int64(len(w.b)) {
+		return nil, false, nil
+	}
+	return lastLine(w.b[:n], w.lo, end)
 }
 
 // record returns the append ending at end, with its leaves laid out.
