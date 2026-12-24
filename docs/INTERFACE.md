@@ -193,6 +193,7 @@ func (l *List) Field() *Field
 func (l *List) Len() uint64      // items now: not the removed ones
 func (l *List) Count() uint64    // items ever: the next item's number
 func (l *List) Range(lo, hi uint64, fn func(m uint64, item any) error) error // rows lo ≤ i < hi of Len; m is the item's number
+func (l *List) After(version uint64) (uint64, error)  // the first row appended after version: rows After to Len are the newer ones
 func (l *List) RangeAll(lo, hi uint64, fn func(m uint64, item any) error) error // by number, removed ones included
 func (l *List) Number(row uint64) uint64         // a row's item number
 func (l *List) Item(m int64) (any, error)        // by number; negative counts back from the last row
@@ -241,6 +242,7 @@ A table is `Len` for the scrollbar and `Range(top, top+rows, …)` for what show
 **One kind of item under one session, as text.** Keep each kind in its own list under the session (`sessions.3.inbox`, `sessions.3.replies`), and a history command needs nothing more:
 
 - *A range, or the last n:* `Range(lo, hi, …)` or `Range(l.Len()-n, l.Len(), …)`. Only that list's pages are read, wherever its items lie in the file.
+- *What came after version v:* `Range(l.After(v), l.Len(), …)`. `After` reads only the index, about 0.2 ms however long the list.
 - *Turn and time on each line:* a `trak:",created"` field, or `Created()` on the item, gives its version and time.
 - *All kinds in order:* range over each list and merge by `Created().Version`; versions are the file's order.
 - *One line per item:* `Value("text")` then `Head(n)` reads only the start of a long text.

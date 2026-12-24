@@ -2,6 +2,7 @@ package trak
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -390,6 +391,29 @@ func (l *List) Number(row uint64) uint64 {
 		}
 	}
 	return row + uint64(lo)
+}
+
+// After returns the row of the first item appended after the given version, so
+// that rows After to Len are the items written since then. It is Len if there
+// are none. It reads only the index, not the items, whatever the list's size.
+func (l *List) After(version uint64) (uint64, error) {
+	if version >= l.v.version {
+		return l.Len(), nil
+	}
+	if version == 0 {
+		return 0, nil
+	}
+	a, err := l.v.f.Record(version)
+	if err != nil {
+		return 0, err
+	}
+	m, err := l.v.f.countBefore(l.e, a.End) // items in the index up to it
+	if err != nil {
+		return 0, err
+	}
+	m = min(m, l.indexed)
+	m += uint64(sort.Search(len(l.ends), func(i int) bool { return l.ends[i] > a.End }))
+	return m - uint64(sort.Search(len(l.removed), func(i int) bool { return l.removed[i] >= m })), nil
 }
 
 // Item returns item m: an *Object or a Leaf. Removed items are there too. A

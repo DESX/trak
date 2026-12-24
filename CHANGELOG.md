@@ -42,6 +42,8 @@ A new format, trak 2.0. `trak convert` rewrites 1.2 files. See
 - The root holds only lists, and version 0 is the empty file.
 - `OpenWriter` creates the file if it isn't there. `Create` is gone.
 - A clock that steps back no longer makes an append fail: it gets the last event's time.
+- **`List.After(version)`**: the first row appended after a version, from the index alone, so
+  a reader that starts again can read only what is new since a point.
 - **A value equal to its default isn't written** in an object; it reads the same. With
   defaults on an often-written object's fields, its appends are much smaller (DECISIONS E33).
 - **Type syntax decided:** `list` for settings and logs, `str` and `text`, `opt(T)`
