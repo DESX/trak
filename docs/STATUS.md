@@ -48,8 +48,11 @@ Bittle's `docs/NEEDS.md` says nothing blocks it, and lists five wishes. Four are
 | `defaults.effort` | 716 ms, 33 MB | 22 ms, 4.1 MB |
 | `defaults` | 316 ms, 3.7 MB | 41 ms, 3.7 MB |
 
+Go's `Changes(after, upTo, path)`, which Bittle's kernel calls for one session's appends since a version, skips the same way. On the same file, the second half of the file under `sessions.3` took 3.2 s and now 42 ms, under `sessions.200` 1.2 s and now 53 ms; under `defaults`, which change in most stretches, it reads what it read before.
+
 This was the slow first step after a long jump on the 2.4 GB file. The 400 MB file's defaults change every 800 appends or so, so the viewer's own test there shows little of it.
 
+- **Bittle and Sophie against this branch.** Copies of both, with their `go.mod` pointed at this branch, build, vet and pass their own tests (Bittle's kernel tests included). Their repositories weren't touched.
 - **Many removals in one list**, measured in Go, on a list of n items with every other one removed:
 
 | Items | Removed | One more removal | Open, then 50 rows | Again |
@@ -116,7 +119,7 @@ The viewer against the 1.2 viewer, on the same 900 MB of content, one after the 
 - **The 1.2 originals weren't converted whole.** Nothing above 2.4 GB was tried with 2.0.
 - **Windows** was run only in CI, not on a Windows machine with a real file.
 - **Many removals in one list.** Each reading of a list looks at all its removals: fine for thousands, slow for hundreds of thousands (table above). Writing them gets slower too: 400,000 items and 200,000 removals took 14 s in one `Bulk`.
-- **The 2.4 GB file wasn't run again** after the step change, so its viewer numbers above are from before it.
+- **The viewer's times on 2.4 GB depend on how busy the machine is.** On a new 2.4 GB file (1,990,737 appends; `check` passed), today's build was run six times and the viewer from before today four times (twice with today's server), alternating. Today's: open 83 to 529 ms, slowest jump 41 to 238, scroll 42 to 141, step 35 to 241. Before: open 95 to 191, jump 49 to 217, scroll 52 to 160, step 35 to 294. Today's quietest run met every target. The ranges overlap, so these runs show no clear gain or loss in the browser; the gain is in the reads, measured above.
 - **The installed Chromium is older than the one the viewer test asks for,** so the test needs `TRAK_CHROMIUM` set to it.
 - The 5 GB timings in `bench/README.md` are for 1.2. The 1.2 screenshots were removed.
 - **Event lines are about 71 bytes,** more than wanted. [EVENT_SIZE.md](EVENT_SIZE.md) has a proposal; nothing was changed.
