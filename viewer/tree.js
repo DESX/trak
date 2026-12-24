@@ -10,7 +10,7 @@
 // they are from the state at that moment.
 
 import { Scroller } from "./scroll.js";
-import { contextMenu, descOf, firstLine, fmtInt, fmtStamp, h, rendered, showText } from "./util.js";
+import { contextMenu, descOf, firstLine, fmtInt, fmtStamp, gotoInput, h, rendered, showText } from "./util.js";
 
 const STEPS = 500; // how many appends between two positions to look through for changes
 const PAGE = 10; // list items shown per page in the tree
@@ -59,12 +59,8 @@ export class TreeView {
     }
     const unit = this.mode === "tree" ? "version" : "item";
     this.scroller = new Scroller({ label: unit, onChange: (p) => this.go(p + this.ofs, false), name: (p) => `${unit} ${fmtInt(p + this.ofs)}` });
-    this.input = h("input.version-input", { type: "text", inputMode: "numeric", "aria-label": this.mode === "tree" ? "Version" : "Item" });
-    const go = () => {
-      const n = parseInt(this.input.value.replace(/[, _]/g, ""), 10);
-      if (Number.isFinite(n)) this.jump(n < 0 ? this.count + n : n);
-    };
-    this.input.addEventListener("keydown", (e) => e.key === "Enter" && go());
+    const goto = gotoInput(unit, (n) => this.jump(n < 0 ? this.count + n : n));
+    this.input = goto.input;
     this.label = h("span.count");
     this.when = h("span.when");
     this.toolbar = h(
@@ -74,7 +70,7 @@ export class TreeView {
       this.label,
       this.when,
       h("span.spacer"),
-      h("label.goto", {}, this.mode === "tree" ? "version " : "item ", this.input, h("button", { onclick: go }, "Go")),
+      goto.el,
       h("button", { onclick: () => this.step(-1), title: this.mode === "tree" ? "The change before" : "Previous (↑)" }, "◂"),
       h("button", { onclick: () => this.step(1), title: this.mode === "tree" ? "The next change" : "Next (↓)" }, "▸"),
       this.mode === "items" ? h("button", { onclick: () => this.app.navigate(`table:${this.path}@${this.pos}`) }, "Table view") : null,

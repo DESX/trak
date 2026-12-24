@@ -29,6 +29,21 @@ export function fmtBytes(n) {
   return `${n.toFixed(n < 10 ? 1 : 0)} ${u[i]}`;
 }
 
+/**
+ * A box to go to a row, version or item: "label [   ] Go". Enter or Go hands the number
+ * typed, commas, spaces and underscores left out, to onGo. The row box is .row-input,
+ * the others .version-input. Returns { el, input }.
+ */
+export function gotoInput(label, onGo) {
+  const input = h(`input.${label === "row" ? "row-input" : "version-input"}`, { type: "text", inputMode: "numeric", "aria-label": `Go to ${label}` });
+  const go = () => {
+    const n = parseInt(input.value.replace(/[, _]/g, ""), 10);
+    if (Number.isFinite(n)) onGo(n);
+  };
+  input.addEventListener("keydown", (e) => e.key === "Enter" && go());
+  return { el: h("label.goto", {}, `${label} `, input, h("button", { onclick: go }, "Go")), input };
+}
+
 /** "20261113T090000.000Z" → "2026-11-13 09:00:00.000". */
 export const fmtStamp = (s) => `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)} ${s.slice(9, 11)}:${s.slice(11, 13)}:${s.slice(13, 19)}`;
 

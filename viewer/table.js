@@ -5,7 +5,7 @@
 // scrollbar maps to the whole list.
 
 import { Scroller } from "./scroll.js";
-import { contextMenu, descOf, firstLine, fmtBytes, fmtInt, fmtStamp, font, h, hideTip, pattern, rendered, showText, store, textWidth, tooltip, typeName } from "./util.js";
+import { contextMenu, descOf, firstLine, fmtBytes, fmtInt, fmtStamp, font, gotoInput, h, hideTip, pattern, rendered, showText, store, textWidth, tooltip, typeName } from "./util.js";
 
 const ROW = 26;
 const CELL_BYTES = 300;
@@ -43,19 +43,13 @@ export class TableView {
     this.scroller = new Scroller({ label: "row", onChange: (p) => this.go(p, false), name: (p) => `row ${fmtInt(p)}` });
     this.wants = new Map(); // column key → the width its content wants
     this.count = h("span.count");
-    this.rowInput = h("input.row-input", { type: "text", inputMode: "numeric", placeholder: "row", "aria-label": "Go to row" });
-    const go = () => {
-      const n = parseInt(this.rowInput.value.replace(/[, _]/g, ""), 10);
-      if (Number.isFinite(n)) this.jump(n < 0 ? this.list.count + n : n);
-    };
-    this.rowInput.addEventListener("keydown", (e) => e.key === "Enter" && go());
     this.toolbar = h(
       "div.toolbar",
       {},
       this.app.crumbs(this.path, "table"),
       this.count,
       h("span.spacer"),
-      h("label.goto", {}, this.rowInput, h("button", { onclick: go }, "Go")),
+      gotoInput("row", (n) => this.jump(n < 0 ? this.list.count + n : n)).el,
       h("button", { onclick: (e) => this.columnsMenu(e), title: "Show hidden columns" }, "Columns"),
       h("button", { onclick: () => this.app.navigate(`items:${this.path}@${this.focusRow()}`), title: "Tree view at the selected row" }, "Tree view"),
     );
