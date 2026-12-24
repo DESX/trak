@@ -72,8 +72,9 @@ func (f *File) check(opt *CheckOptions) (*Report, error) {
 	rep := &Report{Versions: total, Size: f.Size()}
 	// Where every record ends, from the last back to the first.
 	var ends []int64
+	win := &window{f: f}
 	for e := rep.Size; e > firstRecord; {
-		r, err := f.rawRecord(e)
+		r, err := win.rawRecord(e)
 		if err != nil {
 			return rep, err
 		}
@@ -139,7 +140,7 @@ func (f *File) checkAppend(r *record) error {
 		}
 		var v *View
 		if p.field.Kind == KindPath {
-			v = &View{f: f, st: f.st, pos: f.st.size, schema: s, defaults: s}
+			v = f.viewOf(f.st)
 			f.mu.Unlock()
 		}
 		err := checkValue(p.field, body[p.off:p.off+p.n], v)
