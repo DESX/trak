@@ -57,6 +57,46 @@ func TestTogetherPanics(t *testing.T) {
 	}
 }
 
+// A panic in fn ends a Bulk like a return: what it appended is on disk, and so is
+// every append after it.
+func TestBulkPanics(t *testing.T) {
+	name := temp(t)
+	w, err := OpenWriter(name, "root r {\n  a: list(num),\n}\n", &Options{Sync: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	onDisk := func(want uint64) {
+		t.Helper()
+		f, err := Open(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if f.Version() != want {
+			t.Fatalf("%d appends on disk, want %d", f.Version(), want)
+		}
+	}
+	func() {
+		defer func() {
+			if recover() != "boom" {
+				t.Error("the panic was lost")
+			}
+		}()
+		w.Bulk(func() error {
+			app(t, w, "a", 0)
+			panic("boom")
+		})
+	}()
+	onDisk(1)
+	app(t, w, "a", 1)
+	onDisk(2)
+	if err := w.Bulk(func() error { app(t, w, "a", 2); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	onDisk(3)
+}
+
 type Base struct{ User string }
 
 type embedRow struct {

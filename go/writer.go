@@ -436,8 +436,9 @@ func (w *Writer) writeIndex(st *state) error {
 
 // Bulk runs fn with appends held in memory and written in large pieces, for
 // writing a great many at once. Readers in this process see each append as usual;
-// subscribers wake, and the file is complete on disk, when it returns.
-func (w *Writer) Bulk(fn func() error) error {
+// subscribers wake, and the file is complete on disk, when it returns, also with an
+// error or a panic from fn: what was appended stays.
+func (w *Writer) Bulk(fn func() error) (err error) {
 	w.mu.Lock()
 	if w.bulk {
 		w.mu.Unlock()
@@ -445,19 +446,22 @@ func (w *Writer) Bulk(fn func() error) error {
 	}
 	w.bulk = true
 	w.mu.Unlock()
-	err := fn()
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.bulk = false
-	if ferr := w.out.flush(); ferr != nil {
-		w.fail(ferr)
-		return ferr
-	}
-	if serr := w.sync(); serr != nil {
-		return serr
-	}
-	w.changed()
-	return err
+	defer func() { // also when fn panics
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.bulk = false
+		if ferr := w.out.flush(); ferr != nil {
+			w.fail(ferr)
+			err = ferr
+			return
+		}
+		if serr := w.sync(); serr != nil {
+			err = serr
+			return
+		}
+		w.changed()
+	}()
+	return fn()
 }
 
 // Group makes the appends of one call to Together.
