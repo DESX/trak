@@ -115,7 +115,7 @@ The viewer against the 1.2 viewer, on the same 900 MB of content, one after the 
 ## Still slow or not sure
 
 - **The viewer misses its own targets on the 2.4 GB file** (100 ms for a jump, 50 ms for a scroll or a step). Typical times are 48 to 60, 28 to 31 and 2 to 3 ms, but the slowest were 186 to 200, 77 to 91 and 292 to 426. The test was told to report the targets, not to fail on them. The machine was busy, so part of this is noise; the slower first step after a long jump is real.
-- **A search that finds nothing** reads the whole file: 2 s in memory, 9 s or more from disk.
+- **A search that finds nothing** reads the whole file: 2 s in memory, 9 s or more from disk. A search under a path, such as one session, now reads only the stretches where something under it changed: on the 400 MB file in memory, 100 to 130 ms before, 2 to 3 ms now.
 - **The 1.2 originals weren't converted whole.** Nothing above 2.4 GB was tried with 2.0.
 - **Windows** was run only in CI, not on a Windows machine with a real file.
 - **Many removals in one list.** Each reading of a list looks at all its removals: fine for thousands, slow for hundreds of thousands (table above). Writing them gets slower too: 400,000 items and 200,000 removals took 14 s in one `Bulk`.

@@ -317,6 +317,35 @@ func (f *File) Search(ctx context.Context, q Query, fn func(Hit) bool) error {
 			}
 			floor, before = prev.End, prev.Version
 		}
+		if q.Under != "" && prev != nil && before < v {
+			// Pass over the stretches where nothing under the path changed.
+			key, err := f.indexKey(x, q.Under)
+			if err != nil {
+				return err
+			}
+			kp, err := f.indexKey(prev, q.Under)
+			if err != nil {
+				return err
+			}
+			if kp == key {
+				var kerr error
+				c, err := f.firstIndex(prev, func(p *index) bool {
+					k, err := f.indexKey(p, q.Under)
+					if kerr == nil {
+						kerr = err
+					}
+					return err == nil && k == key
+				})
+				if err == nil {
+					err = kerr
+				}
+				if err != nil {
+					return err
+				}
+				x = c // its own stretch may hold a change
+				continue
+			}
+		}
 		if before < v {
 			found := true
 			if n := x.Start - floor; n > 0 && n <= 4*searchRead {

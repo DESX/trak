@@ -1,6 +1,8 @@
 package trak
 
 import (
+	"context"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -45,6 +47,45 @@ func TestChangesSkip(t *testing.T) {
 					if !slices.Equal(got, w) {
 						t.Fatalf("%s: under %s after %d up to %d: %v, want %v", name, under, after, upTo, got, w)
 					}
+				}
+			}
+		}
+		f.Close()
+	}
+}
+
+// Search under a path skips through the index too, and must find what a search of
+// everything finds there.
+func TestSearchSkip(t *testing.T) {
+	for _, name := range []string{"001-ci", "004-deep", "005-growth", "007-index-each", "008-removal", "009-schema-change", "011-group"} {
+		f, err := Open(filepath.Join(vectorDir, "valid", name+".trak"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var all []Append
+		f.Changes(0, f.Version(), "", func(a Append) error { all = append(all, a); return nil })
+		unders := map[string]bool{}
+		for _, a := range all {
+			for p := a.Path; p != ""; p = p[:max(0, strings.LastIndexByte(p, '.'))] {
+				unders[p] = true
+			}
+		}
+		for _, text := range []string{"1", "o", "build"} {
+			var every []Hit
+			f.Search(context.Background(), Query{Text: text}, func(h Hit) bool { every = append(every, h); return true })
+			for under := range unders {
+				var got, want []string
+				f.Search(context.Background(), Query{Text: text, Under: under}, func(h Hit) bool {
+					got = append(got, fmt.Sprint(h.Leaf, h.Offset))
+					return true
+				})
+				for _, h := range every {
+					if isUnder(h.Leaf, under) {
+						want = append(want, fmt.Sprint(h.Leaf, h.Offset))
+					}
+				}
+				if !slices.Equal(got, want) {
+					t.Fatalf("%s: %q under %s: %v, want %v", name, text, under, got, want)
 				}
 			}
 		}
