@@ -174,17 +174,22 @@ export class TrakFile {
   /**
    * The records from `end` back to `floor`, newest first, stopping after one that
    * `stop` holds for. Reads ahead in growing pieces, past bodies it doesn't need.
+   *
+   * `buf` is what was already read, from `lo` to `end`. It throws at a position in
+   * `dead`, and adds the one it can't read a record before. What it read is in `out`.
    */
-  async back(end, floor, stop = () => false) {
-    const out = [];
-    let lo = end;
+  async back(end, floor, stop = () => false, { lo = end, buf = null, dead = new Set(), out = [] } = {}) {
     let hi = end;
-    let buf = null;
-    let size = 1 << 16;
+    let size = buf ? 1 << 17 : 1 << 16;
     while (end > floor) {
+      if (dead.has(end)) throw new FormatError("the record that ends here doesn't follow from the start", end);
       let from = -1;
       for (;;) {
         if (buf && end > lo && end <= hi) {
+          if (buf[end - lo - 1] !== 10) {
+            dead.add(end);
+            throw new FormatError("no record ends here", end);
+          }
           const i = end - lo < 2 ? -1 : buf.lastIndexOf(10, end - lo - 2);
           if (i >= 0 || lo <= FIRST) {
             from = i + 1;
@@ -197,7 +202,13 @@ export class TrakFile {
         buf = await this.blocks.read(lo, hi - lo);
         if (size < 1 << 21) size *= 2;
       }
-      const r = parseLine(buf.subarray(from, end - lo), end);
+      let r;
+      try {
+        r = parseLine(buf.subarray(from, end - lo), end);
+      } catch (e) {
+        dead.add(end);
+        throw e;
+      }
       out.push(r);
       if (stop(r)) break;
       end = r.start;
@@ -238,6 +249,7 @@ export class TrakFile {
     const floor = this.st?.size ?? FIRST;
     let chunk = 1 << 16;
     let first = null;
+    const dead = new Set();
     for (let end = size; end > floor; ) {
       const lo = Math.max(end - chunk, floor);
       const data = await this.blocks.read(lo, end - lo);
@@ -247,7 +259,9 @@ export class TrakFile {
         if (s === 0 && lo > floor) break; // the line may start before this piece
         if ((data[s] === 61 || data[s] === 35) && (data[s + 1] === data[s] || (data[s] === 61 && data[s + 1] === 38)) && data[s + 2] === 91) {
           try {
-            return await this.moveTo(lo + e);
+            // Seen here, an unfinished group of any length costs no walk.
+            if (data[s + 1] === 38) throw new FormatError("the group of appends isn't finished", lo + s);
+            if (!dead.has(lo + e)) return await this.moveTo(lo + e, lo, data.subarray(0, e), dead);
           } catch (err) {
             if (!(err instanceof Error) || !/Format|Schema|NotFound|Unsupported/.test(err.name)) throw err; // the source failed
             first ??= err;
@@ -261,10 +275,28 @@ export class TrakFile {
     if (!this.st && first) throw first;
   }
 
-  /** Make the record ending at `end` the last one, or throw and change nothing. */
-  async moveTo(end) {
-    const recs = await this.back(end, this.st?.size ?? FIRST, (r) => r.kind === "index");
-    if (recs[0].more) throw new FormatError("the group of appends isn't finished", recs[0].footer);
+  /**
+   * Make the record ending at `end` the last one, or throw and change nothing. `buf` is
+   * what was already read, from `lo` to `end`.
+   *
+   * When it fails, it adds to `dead` the ends of the records that can't be the last one
+   * for the same reason: those that chain back to what is wrong. Without that, looking
+   * for the end behind a damaged record would walk back to it from every record after.
+   */
+  async moveTo(end, lo, buf, dead) {
+    const recs = []; // the newest first
+    const at = { bad: Infinity }; // on failure, how many of recs, from the newest, are dead
+    try {
+      await this.follow(end, lo, buf, dead, recs, at);
+    } catch (e) {
+      dead.add(end);
+      for (const r of recs.slice(0, at.bad)) if (r.kind !== "index") dead.add(r.end);
+      throw e;
+    }
+  }
+
+  async follow(end, lo, buf, dead, walked, at) {
+    const recs = await this.back(end, this.st?.size ?? FIRST, (r) => r.kind === "index", { lo, buf, dead, out: walked });
     let schemas = this.schemas;
     let st = this.st;
     let tree = null;
@@ -281,14 +313,15 @@ export class TrakFile {
       if (recs[recs.length - 1].kind !== "schema") throw new FormatError("the file must start with its schema", FIRST);
       st = new State(null, FIRST);
     } else st = st.clone(); // views may be reading the state
-    recs.reverse();
+    const order = [...recs].reverse();
     // Read what the checks need from the index at once, rather than list by list.
     const lists = new Set(recs.filter((r) => r.kind === "append").map((r) => splitItem(r.path)?.[0]));
     if (st.tree) {
       const root = schemas[schemas.length - 1].schema.root;
       await Promise.all([...lists].map((l) => l && !st.tail.has(l) && this.findList(st, root, l).catch(() => {})));
     }
-    for (const r of recs) {
+    for (const [i, r] of order.entries()) {
+      at.bad = recs.length - i;
       if (r.start !== st.size) throw new FormatError("a gap before this record", r.start);
       if (r.kind === "schema") {
         if (st.open) throw new FormatError("a schema inside a group of appends", r.start);
@@ -296,7 +329,8 @@ export class TrakFile {
       } else await this.apply(st, r, schemas);
       st.size = r.end;
     }
-    const last = recs[recs.length - 1];
+    at.bad = 0;
+    const last = recs[0];
     if (last?.kind === "append") checkBody(last, await this.blocks.read(last.start, last.footer - last.start));
     for (const r of recs) if (r.kind === "append") this.records.set(r.end, r);
     this.schemas = schemas;

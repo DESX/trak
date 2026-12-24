@@ -182,3 +182,33 @@ test("a slow read from before a refresh doesn't put the old end of the file back
   assert.equal(held.length, 0);
   await blocks.read(0, 64); // the block before the old end is still cached
 });
+
+// Opening looks for the last record from the end back. What it has to pass over
+// costs one walk, not one for each record.
+const stamp = "20261113T090000.000Z";
+const schemaText = "root r { a: list(num), t: list(text) }\n";
+const head = `trak 2.0\n${schemaText}##[ schema ]##${encodeVLQ(schemaText.length)}A\n`;
+const line = (i, open = "==[") => `a: 1\n${open} a.${i} ${i + 1} ${stamp} ]==FB\n`;
+const lines = (from, to, open) => Array.from({ length: to - from }, (_, i) => line(from + i, open)).join("");
+
+for (const [what, text, version] of [
+  ["records after damage", `${head}${lines(0, 10)}${line(10).replace("==[", "~=[")}${lines(11, 20_000)}`, 10],
+  ["an unfinished group", `${head}${lines(0, 10)}${lines(10, 100_000, "=&[")}`, 10],
+  ["a torn text of lines like records", `${head}${lines(0, 10)}--[ t ]--\n${`==[ a.1 2 ${stamp} ]==PG\n`.repeat(100_000)}and th`, 10],
+  ["whole records", `${head}${lines(0, 20_000)}`, 20_000],
+]) {
+  test(`opening a file with ${what} takes one walk`, { timeout: 20_000 }, async () => {
+    const src = new BytesSource(new TextEncoder().encode(text));
+    let reads = 0;
+    const readRanges = src.readRanges.bind(src);
+    src.readRanges = (r) => {
+      reads++;
+      return readRanges(r);
+    };
+    const t0 = performance.now();
+    const f = await TrakFile.open(src);
+    assert.equal(f.version, version);
+    assert.ok(performance.now() - t0 < 5000, `it took ${Math.round(performance.now() - t0)} ms`);
+    assert.ok(reads < 2000, `${reads} requests`);
+  });
+}
