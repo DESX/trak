@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -21,10 +22,13 @@ func TestConvert(t *testing.T) {
 		"004-nested":     `"extra":{"why":"because\nof this"}`,
 	} {
 		out := filepath.Join(t.TempDir(), "new.trak")
-		n, err := File(filepath.Join("testdata", name+".trak"), out)
+		res, err := File(filepath.Join("testdata", name+".trak"), out)
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
 			continue
+		}
+		if (res.Torn > 0) != (name == "010-torn-tail") {
+			t.Errorf("%s: %d torn bytes", name, res.Torn)
 		}
 		if err := trak.Check(out, nil); err != nil {
 			t.Errorf("%s: %v", name, err)
@@ -39,8 +43,38 @@ func TestConvert(t *testing.T) {
 		}
 		f.Close()
 		b, _ := json.Marshal(d)
-		if !strings.Contains(string(b), want) || n == 0 {
-			t.Errorf("%s: %d appends, %s lacks %s", name, n, b, want)
+		if !strings.Contains(string(b), want) || res.Appends == 0 {
+			t.Errorf("%s: %d appends, %s lacks %s", name, res.Appends, b, want)
+		}
+	}
+}
+
+// One byte changed in an append's line must not drop the appends after it.
+func TestConvertDamaged(t *testing.T) {
+	whole, err := os.ReadFile(filepath.Join("testdata", "001-ci.trak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.Count(whole, []byte("\n==[ "))
+	at := 0
+	for i := 1; i <= lines; i++ {
+		at += bytes.Index(whole[at:], []byte("\n==[ ")) + 1
+		mark := at + bytes.Index(whole[at:], []byte(" ]=="))
+		for _, k := range []int{at, mark + 1, mark + 4} {
+			b := bytes.Clone(whole)
+			b[k] = '~'
+			if i == lines && k == at {
+				continue // the last line doesn't look like one any more: as good as torn
+			}
+			dir := t.TempDir()
+			old, out := filepath.Join(dir, "old.trak"), filepath.Join(dir, "new.trak")
+			os.WriteFile(old, b, 0o644)
+			if res, err := File(old, out); err == nil {
+				t.Errorf("append %d of %d, byte %d damaged: converted %d appends and said nothing", i, lines, k, res.Appends)
+			}
+			if _, err := os.Stat(out); err == nil {
+				t.Error("a refused file left a new one behind")
+			}
 		}
 	}
 }

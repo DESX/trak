@@ -27,6 +27,8 @@ Every event keeps its path and time, and the schema is translated with its comme
 
 Version numbers move: the first 1.2 version wrote the root, and in 2.0 it becomes one event per value the root had, or none. The old file isn't touched.
 
+An unfinished append at the end, which a crash leaves, is left out, and the command says how many bytes it was. A file that is damaged before its end is refused, with the place of the damage: converting it would lose the events after it.
+
 **In Go code:**
 
 | 1.2 | 2.0 |

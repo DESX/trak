@@ -150,11 +150,14 @@ func maxOf(a, b uint64) uint64 {
 }
 
 func convertFile(out io.Writer, old, name string) error {
-	n, err := convert.File(old, name)
+	res, err := convert.File(old, name)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "%s: %d appends\n", name, n)
+	fmt.Fprintf(out, "%s: %d appends\n", name, res.Appends)
+	if res.Torn > 0 {
+		fmt.Fprintf(out, "%s ends in an unfinished append: its %d bytes were left out\n", old, res.Torn)
+	}
 	return nil
 }
 
