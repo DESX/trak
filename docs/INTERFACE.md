@@ -131,7 +131,7 @@ type Append struct {
 	Op      Op     // trak.Added, trak.Removed or trak.Restored
 	Time    time.Time
 	Start, Footer, End int64 // where it is in the file
-	More    bool   // another append of the same group follows
+	More    bool   // another append of the same group follows; true on every append g returns, since the last is only known when fn returns
 }
 ```
 

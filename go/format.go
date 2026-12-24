@@ -30,7 +30,7 @@ type Append struct {
 	Start   int64 // where its body starts
 	Footer  int64 // where its footer line starts
 	End     int64 // after its footer line
-	More    bool  // another append of the same group follows (Writer.Together)
+	More    bool  // another append of the same group follows (Writer.Together); set on every one a Group returns
 }
 
 // A file is records, each a body and then a line that ends it. Reading goes
