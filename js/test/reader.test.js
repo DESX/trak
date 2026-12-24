@@ -165,10 +165,16 @@ test("a slow read from before a refresh doesn't put the old end of the file back
       return new Promise((ok) => held.push(() => ok(parts)));
     },
   };
-  const turn = () => new Promise((ok) => setTimeout(ok, 5));
+  // A request goes out some turns of the event loop later, not some time later.
+  const request = async () => {
+    for (let i = 0; !held.length; i++) {
+      assert.ok(i < 1000, "no request goes out");
+      await new Promise((ok) => setImmediate(ok));
+    }
+  };
   const blocks = new Blocks(source, { blockSize: 64 });
   const before = blocks.read(0, 100);
-  await turn();
+  await request();
   assert.equal(held.length, 1);
   size = 300; // the file grows while the request is under way
   blocks.invalidateFrom(100);
@@ -176,8 +182,8 @@ test("a slow read from before a refresh doesn't put the old end of the file back
   held.shift()();
   assert.equal((await before).length, 100);
   const after = blocks.read(64, 64);
-  await turn();
-  held.shift()?.();
+  await request(); // the old end is not in the cache
+  held.shift()();
   assert.deepEqual([...(await after)], Array(64).fill(65));
   assert.equal(held.length, 0);
   await blocks.read(0, 64); // the block before the old end is still cached
