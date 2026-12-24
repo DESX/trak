@@ -298,7 +298,7 @@ func (f *File) Search(ctx context.Context, q Query, fn func(Hit) bool) error {
 	}
 	// Then the stretch before each index line. Most don't hold the text, and
 	// their appends need no parsing.
-	var buf []byte
+	filter := &prefilter{f: f, want: want, fold: q.Fold}
 	for x := st.tree; x != nil; {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -312,42 +312,20 @@ func (f *File) Search(ctx context.Context, q Query, fn func(Hit) bool) error {
 			}
 			floor, before = prev.End, prev.Version
 		}
-		if q.Under != "" && prev != nil && before < v {
-			// Pass over the stretches where nothing under the path changed.
-			key, err := f.indexKey(x, q.Under)
-			if err != nil {
-				return err
-			}
-			kp, err := f.indexKey(prev, q.Under)
-			if err != nil {
-				return err
-			}
-			if kp == key {
-				c, err := f.firstIndex(prev, func(p *index) (bool, error) {
-					k, err := f.indexKey(p, q.Under)
-					return k == key, err
-				})
+		if before < v {
+			if q.Under != "" && prev != nil {
+				c, err := f.passUnchanged(x, prev, q.Under)
 				if err != nil {
 					return err
 				}
-				x = c // its own stretch may hold a change
-				continue
+				if c != x {
+					x = c // its own stretch may hold a change
+					continue
+				}
 			}
-		}
-		if before < v {
-			found := true
-			if n := x.Start - floor; n > 0 && n <= 4*searchRead {
-				if int64(cap(buf)) < n {
-					buf = make([]byte, n+n/4)
-				}
-				buf = buf[:n]
-				if err := f.readInto(buf, floor); err != nil {
-					return err
-				}
-				if q.Fold {
-					foldCase(buf)
-				}
-				found = bytes.Contains(buf, want)
+			found, err := filter.mayHold(floor, x.Start)
+			if err != nil {
+				return err
 			}
 			if found {
 				seg, err := f.segment(x)
@@ -362,6 +340,53 @@ func (f *File) Search(ctx context.Context, q Query, fn func(Hit) bool) error {
 		x = prev
 	}
 	return nil
+}
+
+// passUnchanged passes over the stretches before x where nothing under a path
+// changed. prev is the index line before x. It returns x if x's own stretch
+// changed something, or else the earliest line whose key is x's.
+func (f *File) passUnchanged(x, prev *index, under string) (*index, error) {
+	key, err := f.indexKey(x, under)
+	if err != nil {
+		return nil, err
+	}
+	kp, err := f.indexKey(prev, under)
+	if err != nil || kp != key {
+		return x, err
+	}
+	return f.firstIndex(prev, func(p *index) (bool, error) {
+		k, err := f.indexKey(p, under)
+		return k == key, err
+	})
+}
+
+// prefilter tells, from their raw bytes, the stretches of the file that can't
+// hold the text Search looks for.
+type prefilter struct {
+	f    *File
+	want []byte // folded, if fold
+	fold bool
+	buf  []byte
+}
+
+// mayHold reports whether the bytes from lo to hi may hold the text. A stretch
+// too long to read at once may.
+func (p *prefilter) mayHold(lo, hi int64) (bool, error) {
+	n := hi - lo
+	if n <= 0 || n > 4*searchRead {
+		return true, nil
+	}
+	if int64(cap(p.buf)) < n {
+		p.buf = make([]byte, n+n/4)
+	}
+	p.buf = p.buf[:n]
+	if err := p.f.readInto(p.buf, lo); err != nil {
+		return false, err
+	}
+	if p.fold {
+		foldCase(p.buf)
+	}
+	return bytes.Contains(p.buf, p.want), nil
 }
 
 // searchRead is about how much Search reads at a time.
