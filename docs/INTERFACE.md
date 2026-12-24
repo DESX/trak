@@ -67,7 +67,7 @@ object turn {
 ```
 schema  = { ("root" | "object") name "{" { field "," } "}" }
 field   = name ":" type [ "=" default ]
-type    = "str" | "text" | "num" | "path" | name | "{" { field "," } "}"
+type    = "str" | "text" | "num" | "bool" | "path" | name | "{" { field "," } "}"
         | "enum" "(" name { "," name } ")" | "list" "(" type ")" | "opt" "(" type ")"
 default = string | number | name
 ```
