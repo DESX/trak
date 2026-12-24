@@ -32,10 +32,12 @@ Bittle's `docs/NEEDS.md` says nothing blocks it, and lists five wishes. All five
 | A list of objects in fewer calls | `trak.Items[T](list, lo, hi)`, with the path and the append (version, time) on tags |
 | Smaller events | Done without a format change: an index line every 4000 appends (E31) and defaults left out (E33), 31% smaller on Bittle's shape. The shorter event line is not done, and why (E34). |
 
-`Latest()` takes 0.1 to 0.5 µs. Sophie asks nothing of trak. Bittle still pins the build of 2026-12-20, so it has none of the above until it moves to a newer one.
+`Latest()` takes 0.1 to 0.5 µs. Sophie asks nothing of trak. Bittle moved to this branch on 2026-12-24 (da81db1), and was told of `List.After` and the memory bound since.
 
 ## Run on 2026-12-24, and passed
 
+- **For a long-running host** (Bittle in production): a writer making 3 million appends over 2,000 lists with a reader following stays at about 80 MB, where it grew past 1.3 GB (E36). 80 SIGKILLs of a writer in the middle of groups, half with fsync on: every group whole or absent, nothing lost, `check` clean after the next writer opened the file. A full disk, made with a file-size limit: the failing append leaves nothing, the writer goes on once there is room, `check` is clean.
+- **Bittle's start-up at scale:** a replica of its host's `load` on 50 sessions and 108,000 turns read 756,000 items in 5.7 s; reading only the last items and, with `List.After`, what came after the last prompt, 1.5 s.
 - **CI now runs for this branch.** All 13 jobs passed: Go stable and oldstable on Linux, macOS and Windows (vet, tests, `-race` except on Windows, staticcheck, 60 s of fuzzing, `check` of a 200 MB generated file), JavaScript on Node 18, 20 and 22 and on macOS and Windows, and the viewer's test in headless Chromium.
 - **Together:** crash at each point of a group, a failing `fn`, an index line due in the middle, inside a `Bulk`, and beside another writer and a reader under `-race`. Three conformance files, read by Go and JS.
 - **The viewer's test on a generated 400 MB file** (337,150 appends): all within its targets. Slowest open 101 ms, jump 57 ms, scroll 38 ms, step 24 ms. The build of 2026-12-19, on the same file: 70, 81, 37 and 29 ms.
