@@ -260,15 +260,43 @@ func (o *Object) leafOf(r *record, f *Field, rel string) Leaf {
 	}
 	// The append was written before the schema had this field, or its object is
 	// absent.
-	for _, g := range r.gone {
-		if strings.HasPrefix(full, g) {
-			return l
-		}
+	if i := strings.LastIndexByte(full, '.'); i > 0 && o.v.absent(r, full[:i]) {
+		return l
 	}
 	if d, ok := o.v.lateDefault(r, f, full); ok {
 		l.setDefault(d)
 	}
 	return l
+}
+
+// absent reports whether the object at rel in the item that r wrote, or an object
+// around it, is an opt one that isn't there: r left it out, or it was new, as an opt,
+// in a schema after r. An object that was new without opt is there, and stays so if it
+// becomes opt later.
+func (v *View) absent(r *record, rel string) bool {
+	for _, g := range r.gone {
+		if strings.HasPrefix(rel+".", g) {
+			return true
+		}
+	}
+	since := v.schemasSince(r.Start)
+	if len(since) == 1 {
+		return false
+	}
+	for i := 0; i <= len(rel); i++ {
+		if i < len(rel) && rel[i] != '.' {
+			continue
+		}
+		for n, at := range since {
+			if f := at.s.Field(r.Path + "." + rel[:i]); f != nil {
+				if n > 0 && f.Optional {
+					return true
+				}
+				break
+			}
+		}
+	}
+	return false
 }
 
 // lateDefault returns the default of a value that the item's append, r, says nothing

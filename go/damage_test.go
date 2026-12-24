@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -137,5 +138,37 @@ func TestDroppedDefault(t *testing.T) {
 	}
 	if l, _ := v.Get("xs.0.o"); l.(Leaf).Present {
 		t.Error("an opt that never had a default is there")
+	}
+}
+
+// An opt object newer than an item is absent from it, defaults and all.
+func TestNewOptObject(t *testing.T) {
+	name := temp(t)
+	w := create(t, name, "root r { xs: list({ s: str }) }\n", 1000)
+	app(t, w, "xs", map[string]any{"s": "old"})
+	w.Close()
+	w = create(t, name, "root r { xs: list({ s: str, ctx: opt({ n: num = 5, s: str, in: { m: num = 6 } }) }) }\n", 1000)
+	app(t, w, "xs", map[string]any{"s": "new"})
+	app(t, w, "xs", map[string]any{"s": "with", "ctx": map[string]any{"s": "x"}})
+	for i, want := range []map[string]string{
+		{"s": "old"}, {"s": "new"},
+		{"s": "with", "ctx.n": "5", "ctx.s": "x", "ctx.in.m": "6"},
+	} {
+		o, err := w.Latest().Object(fmt.Sprintf("xs.%d", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := o.Values(); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("item %d: %v, want %v (%v)", i, got, want, err)
+		}
+		var x struct {
+			Ctx *struct {
+				N  int
+				In *struct{ M int }
+			}
+		}
+		if err := o.Decode(&x); err != nil || (x.Ctx != nil) != (i == 2) {
+			t.Errorf("item %d decodes to %+v (%v)", i, x, err)
+		}
 	}
 }

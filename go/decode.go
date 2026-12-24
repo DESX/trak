@@ -136,7 +136,7 @@ func (d *decoder) object(t *Type, rel string, sv reflect.Value) error {
 			}
 		case f.Kind == KindObject:
 			if fv.Kind() == reflect.Pointer && fv.Type().Elem().Kind() == reflect.Struct {
-				if d.r == nil || f.Optional && d.gone(o.prefix+path+".") {
+				if d.r == nil || f.Optional && o.v.absent(d.r, o.prefix+path) {
 					fv.SetZero()
 					continue
 				}
@@ -167,15 +167,6 @@ func (d *decoder) object(t *Type, rel string, sv reflect.Value) error {
 		}
 	}
 	return nil
-}
-
-func (d *decoder) gone(prefix string) bool {
-	for _, g := range d.r.gone {
-		if strings.HasPrefix(prefix, g) {
-			return true
-		}
-	}
-	return false
 }
 
 var (

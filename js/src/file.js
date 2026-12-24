@@ -603,6 +603,27 @@ export class TView {
     this.defaults = defaults; // the schema whose defaults apply
   }
   /**
+   * Whether the object at rel in the item that r wrote, or an object around it, is an
+   * opt one that isn't there: r left it out, or it was new, as an opt, in a schema
+   * after r. One that was new without opt is there, also if it becomes opt later.
+   */
+  absent(r, rel) {
+    if (r.gone.some((g) => `${rel}.`.startsWith(g))) return true;
+    let first = this.schemas.length - 1;
+    while (first > 0 && this.schemas[first].end > r.start) first--;
+    if (first === this.schemas.length - 1) return false;
+    const parts = rel.split(".");
+    return parts.some((_, i) => {
+      const path = `${r.path}.${parts.slice(0, i + 1).join(".")}`;
+      for (let n = first; n < this.schemas.length; n++) {
+        const f = this.schemas[n].schema.field(path);
+        if (f) return n > first && f.optional;
+      }
+      return false;
+    });
+  }
+
+  /**
    * The default of a value that the append r says nothing about, or null: the newest
    * schema's, or that of the last one after r that had one. f is the newest schema's
    * field, and rel its path from the item.
@@ -694,8 +715,9 @@ export class TObject {
     if (p?.present) return new TLeaf(this.file, f, path, r, r.start + p.off, p.n);
     if (p) return new TLeaf(this.file, f, path, r, 0, 0, p.field.hasDefault ? p.field.default : this.view.lateDefault(r, f, full));
     // The append is older than the field, or the field's object is absent.
-    const gone = r.gone.some((g) => full.startsWith(g));
-    return new TLeaf(this.file, f, path, r, 0, 0, gone ? null : this.view.lateDefault(r, f, full));
+    const dot = full.lastIndexOf(".");
+    const absent = dot > 0 && this.view.absent(r, full.slice(0, dot));
+    return new TLeaf(this.file, f, path, r, 0, 0, absent ? null : this.view.lateDefault(r, f, full));
   }
 
   /** Every plain leaf, nested objects' included, in schema order. */

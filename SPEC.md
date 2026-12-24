@@ -81,7 +81,7 @@ A file can be given a new schema at any point. It must be able to read what is a
 - A new field is a list, an `opt`, or has a default. A new nested object holds only such fields.
 - Defaults, descriptions and the order of fields may change.
 
-An append is laid out by the schema in force where it stands: the last one before it. A field newer than the item reads as its default or as absent.
+An append is laid out by the schema in force where it stands: the last one before it. A field newer than the item reads as its default or as absent. An `opt` object newer than the item is absent whole, whatever defaults its fields have; an object that was new without `opt` is there, and stays there if a later schema makes it `opt`.
 
 A list's default, read as of a past moment, comes from the schema in force at that moment. The default of a plain value comes from the schema in force when the item was written, if that schema gives it one, and otherwise from the newest later one that does. So a schema may drop a default, and items that read as it still do.
 

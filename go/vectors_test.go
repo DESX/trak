@@ -178,6 +178,20 @@ func vectors() []vector {
 				app("a", v)
 			}
 		}},
+		{name: "valid/015-new-opt-object", schema: "root r {\n  a: list({ s: str, was: { z: str } }),\n}\n", steps: func(app func(string, any), w *Writer) {
+			app("a", map[string]any{"s": "0", "was": map[string]any{"z": "z"}})
+			next(w, `root r {
+  a: list({ s: str, was: { z: str, opt_: opt({ n: num = 1 }) }, in: { x: num = 2, y: opt({ n: num = 3 }) }, ctx: opt({ n: num = 5, s: str, deep: { m: num = 6 } }) }),
+}
+`)
+			app("a", map[string]any{"s": "1", "was": map[string]any{"z": "z"}})
+			app("a", map[string]any{"s": "2", "was": map[string]any{"z": "z", "opt_": map[string]any{}}, "ctx": map[string]any{"s": "s"}})
+			next(w, `root r {
+  a: list({ s: str, was: opt({ z: str, opt_: opt({ n: num = 1 }) }), in: opt({ x: num = 2, y: opt({ n: num = 3 }) }), ctx: opt({ n: num = 5, s: str, deep: { m: num = 6 } }) }),
+}
+`)
+			app("a", map[string]any{"s": "3"})
+		}},
 		{name: "valid/011-group", schema: ciSchema, every: 3, steps: group},
 		{name: "valid/012-unfinished-group", schema: ciSchema, every: 3, steps: group, torn: true, patch: func(b []byte) []byte {
 			// The group's last line and the index line after it.
