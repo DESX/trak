@@ -2,6 +2,7 @@ package trak
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -525,7 +526,7 @@ func (p *schemaParser) defaultValue(f *Field) error {
 	case KindNum:
 		ok = t.kind == 'd' && ValidNum([]byte(t.text))
 	case KindEnum:
-		ok = t.kind == 'n' && hasWord(leaf.Words, t.text)
+		ok = t.kind == 'n' && slices.Contains(leaf.Words, t.text)
 	default:
 		return p.errAt(t, "%s can't have a default", leaf.Kind)
 	}
@@ -537,15 +538,6 @@ func (p *schemaParser) defaultValue(f *Field) error {
 	}
 	f.HasDefault, f.Default = true, t.text
 	return nil
-}
-
-func hasWord(words []string, w string) bool {
-	for _, x := range words {
-		if x == w {
-			return true
-		}
-	}
-	return false
 }
 
 // typeExprOf writes a field's type as the schema does.
@@ -726,7 +718,7 @@ func extendField(f, old *Field, path string, seen map[[2]*Type]bool) error {
 		return changed()
 	}
 	for _, w := range old.Words {
-		if !hasWord(f.Words, w) {
+		if !slices.Contains(f.Words, w) {
 			return changed()
 		}
 	}

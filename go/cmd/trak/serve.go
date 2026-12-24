@@ -190,30 +190,40 @@ func describe(name string) (desc, problem string) {
 	return sc.Root.Desc, ""
 }
 
-func (s *server) file(w http.ResponseWriter, r *http.Request, rel string) {
+// open opens a .trak file under the root, or answers not found and returns nil.
+func (s *server) open(w http.ResponseWriter, r *http.Request, rel string) (*os.File, os.FileInfo) {
 	real, err := s.resolve(rel)
 	if err != nil || !strings.HasSuffix(real, ".trak") {
 		http.NotFound(w, r)
-		return
+		return nil, nil
 	}
 	f, err := os.Open(real)
 	if err != nil {
 		http.NotFound(w, r)
+		return nil, nil
+	}
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		f.Close()
+		http.NotFound(w, r)
+		return nil, nil
+	}
+	return f, info
+}
+
+func (s *server) file(w http.ResponseWriter, r *http.Request, rel string) {
+	f, info := s.open(w, r, rel)
+	if f == nil {
 		return
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		http.NotFound(w, r)
-		return
-	}
 	// Files grow while being followed, so never cache and never send a stale length.
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/octet-stream")
 	http.ServeContent(w, r, "", time.Time{}, io.NewSectionReader(f, 0, info.Size()))
 }
 
-// maxRead bounds one read request: ranges and bytes.
+// maxRanges and maxReadBytes bound one read request: ranges and bytes.
 const (
 	maxRanges    = 256
 	maxReadBytes = 64 << 20
@@ -223,22 +233,11 @@ const (
 // file's size in X-Trak-Size. With no ranges it sends only the size.
 func (s *server) read(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	real, err := s.resolve(q.Get("path"))
-	if err != nil || !strings.HasSuffix(real, ".trak") {
-		http.NotFound(w, r)
-		return
-	}
-	f, err := os.Open(real)
-	if err != nil {
-		http.NotFound(w, r)
+	f, info := s.open(w, r, q.Get("path"))
+	if f == nil {
 		return
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		http.NotFound(w, r)
-		return
-	}
 	size := info.Size()
 	type span struct{ off, n int64 }
 	var spans []span

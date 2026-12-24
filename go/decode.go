@@ -205,17 +205,13 @@ func (gf goField) check(t reflect.Type) error {
 
 // setLeaf puts a value into fv. An absent value makes it its zero value.
 func setLeaf(fv reflect.Value, b []byte, present bool, path string) error {
-	if fv.Kind() == reflect.Pointer {
-		if !present {
-			fv.SetZero()
-			return nil
-		}
-		fv.Set(reflect.New(fv.Type().Elem()))
-		fv = fv.Elem()
-	}
 	if !present {
 		fv.SetZero()
 		return nil
+	}
+	if fv.Kind() == reflect.Pointer {
+		fv.Set(reflect.New(fv.Type().Elem()))
+		fv = fv.Elem()
 	}
 	s := string(b)
 	bad := func() error { return valueErr("%s is %q: it can't go into a %s", path, s, fv.Type()) }

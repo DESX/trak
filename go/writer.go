@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -198,11 +199,21 @@ func (w *Writer) write(b []byte) error {
 	if err := w.out.write(b, hold); err != nil {
 		return err
 	}
-	if w.opt.Sync && !hold {
-		if err := w.out.fh.Sync(); err != nil {
-			w.fail(err) // the bytes may or may not be there: nothing can follow them
-			return err
-		}
+	if hold {
+		return nil
+	}
+	return w.sync()
+}
+
+// sync is fsync when Options.Sync asks for it. If it fails, the bytes may or
+// may not be there, so nothing can follow them.
+func (w *Writer) sync() error {
+	if !w.opt.Sync {
+		return nil
+	}
+	if err := w.out.fh.Sync(); err != nil {
+		w.fail(err)
+		return err
 	}
 	return nil
 }
@@ -252,17 +263,10 @@ func (w *Writer) add(st *state, list string, value any, t time.Time) (Append, er
 	f := w.Schema().Field(list)
 	w.body, w.lens, w.into = w.body[:0], w.lens[:0], st
 	if f.Item.Kind == KindObject {
-		o, ok := value.(map[string]any)
-		if sv, isStruct := asStruct(value); !ok && isStruct {
-			if o, err = structMap(f.Item.Type, sv, ""); err != nil {
-				return Append{}, err
-			}
-			ok = true
+		var o map[string]any
+		if o, err = objectValue(f.Item.Type, value, list, ""); err == nil {
+			err = w.object(f.Item.Type, o, "")
 		}
-		if !ok && value != nil {
-			return Append{}, valueErr("%s needs a map[string]any or a struct, not %T", list, value)
-		}
-		err = w.object(f.Item.Type, o, "")
 	} else {
 		err = w.leaf(f.Item, f.Item.Name, value)
 	}
@@ -446,11 +450,8 @@ func (w *Writer) Bulk(fn func() error) error {
 		w.fail(ferr)
 		return ferr
 	}
-	if w.opt.Sync {
-		if serr := w.out.fh.Sync(); serr != nil {
-			w.fail(serr)
-			return serr
-		}
+	if serr := w.sync(); serr != nil {
+		return serr
 	}
 	w.changed()
 	return err
@@ -518,11 +519,8 @@ func (w *Writer) finish(g *Group) error {
 		if err := w.out.flush(); err != nil {
 			return err
 		}
-		if w.opt.Sync {
-			if err := w.out.fh.Sync(); err != nil {
-				w.fail(err) // the bytes may or may not be there: nothing can follow them
-				return err
-			}
+		if err := w.sync(); err != nil {
+			return err
 		}
 	}
 	w.File.mu.Lock()
@@ -580,6 +578,18 @@ func (g *Group) View() *View {
 }
 
 // object encodes an object's leaves, depth first.
+// objectValue takes an object's value as a map, or a struct turned into one.
+// Nil is an object with nothing set.
+func objectValue(t *Type, val any, name, prefix string) (map[string]any, error) {
+	if m, ok := val.(map[string]any); ok || val == nil {
+		return m, nil
+	}
+	if sv, ok := asStruct(val); ok {
+		return structMap(t, sv, prefix)
+	}
+	return nil, valueErr("%s needs a map[string]any or a struct, not %T", name, val)
+}
+
 func (w *Writer) object(t *Type, m map[string]any, prefix string) error {
 	used := 0
 	for _, f := range t.Fields {
@@ -599,16 +609,9 @@ func (w *Writer) object(t *Type, m map[string]any, prefix string) error {
 				w.lens = AppendVLQ(w.lens, 0)
 				continue
 			}
-			sub, ok := val.(map[string]any)
-			if sv, isStruct := asStruct(val); has && !ok && isStruct {
-				var err error
-				if sub, err = structMap(f.Type, sv, rel+"."); err != nil {
-					return err
-				}
-				ok = true
-			}
-			if has && !ok {
-				return valueErr("%s needs a map[string]any, not %T", rel, val)
+			sub, err := objectValue(f.Type, val, rel, rel+".")
+			if err != nil {
+				return err
 			}
 			if f.Optional {
 				w.lens = AppendVLQ(w.lens, 1)
@@ -728,7 +731,7 @@ func checkValue(f *Field, s []byte, v *View) error {
 			return valueErr("%q is not a num", s)
 		}
 	case KindEnum:
-		if !hasWord(f.Words, string(s)) {
+		if !slices.Contains(f.Words, string(s)) {
 			return valueErr("%q is not one of %s", s, strings.Join(f.Words, ", "))
 		}
 	case KindPath:

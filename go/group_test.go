@@ -224,3 +224,28 @@ func TestTogetherConcurrent(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestSync writes with fsync on through each path that flushes.
+func TestSync(t *testing.T) {
+	name := temp(t)
+	w, err := OpenWriter(name, "root r {\n  a: list(str),\n}\n", &Options{Sync: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	app(t, w, "a", "one")
+	if err := w.Together(func(g *Group) error { _, err := g.Append("a", "two"); return err }); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Bulk(func() error { _, err := w.Append("a", "three"); return err }); err != nil {
+		t.Fatal(err)
+	}
+	f, err := Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if l, err := f.Latest().List("a"); err != nil || l.Len() != 3 {
+		t.Fatal(l, err)
+	}
+}
