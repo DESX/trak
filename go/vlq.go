@@ -29,11 +29,7 @@ func DecodeVLQs(data []byte, offset int64) ([]uint64, error) {
 			n++
 		}
 	}
-	return appendVLQs(make([]uint64, 0, n), data, offset)
-}
-
-// appendVLQs decodes data like DecodeVLQs, appending to out.
-func appendVLQs(out []uint64, data []byte, offset int64) ([]uint64, error) {
+	out := make([]uint64, 0, n)
 	var v uint64
 	started := false
 	for i, c := range data {
