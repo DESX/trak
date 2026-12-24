@@ -33,6 +33,14 @@ class State {
   get ms() {
     return this.last?.ms ?? 0;
   }
+  /** A copy to change while views go on reading this one. */
+  clone() {
+    const c = new State(this.tree, this.size);
+    c.recent = [...this.recent];
+    c.open = this.open;
+    for (const [k, t] of this.tail) c.tail.set(k, { base: t.base, ends: [...t.ends], marks: [...t.marks] });
+    return c;
+  }
 }
 
 /** The first i in [0, n) that ok holds for, or n. It must hold for every i after one it holds for. */
@@ -234,14 +242,7 @@ export class TrakFile {
     } else if (!st) {
       if (recs[recs.length - 1].kind !== "schema") throw new FormatError("the file must start with its schema", FIRST);
       st = new State(null, FIRST);
-    } else {
-      // Views may be reading the state: change a copy.
-      const c = new State(st.tree, st.size);
-      c.recent = [...st.recent];
-      c.open = st.open;
-      for (const [k, t] of st.tail) c.tail.set(k, { base: t.base, ends: [...t.ends], marks: [...t.marks] });
-      st = c;
-    }
+    } else st = st.clone(); // views may be reading the state
     recs.reverse();
     // Read what the checks need from the index at once, rather than list by list.
     const lists = new Set(recs.filter((r) => r.kind === "append").map((r) => splitItem(r.path)?.[0]));
@@ -756,7 +757,7 @@ export class TLeaf {
     this.dflt = dflt ?? null;
     /** The value is the schema's default: nothing was written. */
     this.isDefault = dflt != null;
-    this.present = dflt === undefined || dflt !== null;
+    this.present = dflt !== null;
     this.len = dflt == null ? len : enc.encode(dflt).length;
   }
 
