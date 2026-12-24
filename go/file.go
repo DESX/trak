@@ -838,6 +838,11 @@ func (f *File) segment(x *index) ([]Append, error) {
 	if len(out) == 0 || out[len(out)-1].Version != x.Version {
 		return nil, formatErr(x.Start, "the index line doesn't follow version %d", x.Version)
 	}
+	for i, a := range out { // callers find a version by its place
+		if a.Version != out[0].Version+uint64(i) {
+			return nil, formatErr(a.Footer, "version %d is out of order", a.Version)
+		}
+	}
 	keep(f, &f.segments, x.End, out)
 	return out, nil
 }

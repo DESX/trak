@@ -87,7 +87,7 @@ func (x *index) root() nref { return nref{x.End, uint32(len(x.starts))} }
 // levels is how many nodes deep a list of c > 1 items is.
 func levels(c uint64) int {
 	h := 1
-	for full := uint64(fanout); full < c; full *= fanout {
+	for full := uint64(fanout); full < c && h < 16; full *= fanout {
 		h++
 	}
 	return h

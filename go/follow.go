@@ -158,7 +158,7 @@ func (f *File) skip(v uint64, under string) (uint64, error) {
 	if err != nil {
 		return v, err
 	}
-	return p.Version + 1, nil
+	return max(v, p.Version+1), nil // a damaged index could lead back
 }
 
 // indexKey returns a string that, from one index line to a later one, changes if
