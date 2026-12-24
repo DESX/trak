@@ -129,7 +129,7 @@ func (f *File) skip(v uint64, under string) (uint64, error) {
 	if tree == nil || v-1 > tree.Version {
 		return v, nil
 	}
-	a, err := f.firstIndex(tree, func(x *index) bool { return x.Version >= v-1 })
+	a, err := f.firstIndex(tree, func(x *index) (bool, error) { return x.Version >= v-1, nil })
 	if err != nil || a.Version != v-1 {
 		return v, err
 	}
@@ -141,18 +141,13 @@ func (f *File) skip(v uint64, under string) (uint64, error) {
 	if err != nil || last == key {
 		return tree.Version + 1, err
 	}
-	var kerr error
-	b, err := f.firstIndex(tree, func(x *index) bool {
-		if x.Version <= a.Version || kerr != nil {
-			return false
+	b, err := f.firstIndex(tree, func(x *index) (bool, error) {
+		if x.Version <= a.Version {
+			return false, nil
 		}
 		k, err := f.indexKey(x, under)
-		kerr = err
-		return k != key
+		return k != key, err
 	})
-	if err == nil {
-		err = kerr
-	}
 	if err != nil || b.prev == 0 {
 		return v, err
 	}
@@ -328,17 +323,10 @@ func (f *File) Search(ctx context.Context, q Query, fn func(Hit) bool) error {
 				return err
 			}
 			if kp == key {
-				var kerr error
-				c, err := f.firstIndex(prev, func(p *index) bool {
+				c, err := f.firstIndex(prev, func(p *index) (bool, error) {
 					k, err := f.indexKey(p, q.Under)
-					if kerr == nil {
-						kerr = err
-					}
-					return err == nil && k == key
+					return k == key, err
 				})
-				if err == nil {
-					err = kerr
-				}
 				if err != nil {
 					return err
 				}

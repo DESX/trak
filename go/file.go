@@ -738,14 +738,18 @@ func (f *File) segment(x *index) ([]Append, error) {
 }
 
 // firstIndex returns the earliest index line that ok holds for. It must hold for
-// x, and for every line after one it holds for.
-func (f *File) firstIndex(x *index, ok func(*index) bool) (*index, error) {
+// x, and for every line after one it holds for. An error from ok stops the walk.
+func (f *File) firstIndex(x *index, ok func(*index) (bool, error)) (*index, error) {
 	for x.prev != 0 {
 		p, err := f.index(x.prev)
 		if err != nil {
 			return nil, err
 		}
-		if !ok(p) {
+		holds, err := ok(p)
+		if err != nil {
+			return nil, err
+		}
+		if !holds {
 			return x, nil
 		}
 		x = p
@@ -753,7 +757,11 @@ func (f *File) firstIndex(x *index, ok func(*index) bool) (*index, error) {
 			if p, err = f.index(x.jump); err != nil {
 				return nil, err
 			}
-			if !ok(p) {
+			holds, err := ok(p)
+			if err != nil {
+				return nil, err
+			}
+			if !holds {
 				break
 			}
 			x = p
@@ -778,7 +786,7 @@ func (f *File) around(v uint64) ([]Append, error) {
 	if v == 0 || st.tree == nil || v > st.tree.Version {
 		return nil, notFound("version %d", v)
 	}
-	x, err := f.firstIndex(st.tree, func(x *index) bool { return x.Version >= v })
+	x, err := f.firstIndex(st.tree, func(x *index) (bool, error) { return x.Version >= v, nil })
 	if err != nil {
 		return nil, err
 	}
@@ -810,7 +818,7 @@ func (f *File) versionAsOf(t time.Time) (uint64, error) {
 		if st.tree.Time.UnixMilli() <= ms {
 			return st.tree.Version, nil
 		}
-		x, err := f.firstIndex(st.tree, func(x *index) bool { return x.Time.UnixMilli() > ms })
+		x, err := f.firstIndex(st.tree, func(x *index) (bool, error) { return x.Time.UnixMilli() > ms, nil })
 		if err != nil {
 			return 0, err
 		}
