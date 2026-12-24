@@ -30,6 +30,8 @@ A new format, trak 2.0. `trak convert` rewrites 1.2 files. See
 - `trak convert`, and `trak get --at` with a time.
 - The JS reader and the viewer (UI 2.0.0) read the same things: removed items, defaults,
   and the state at any version.
+- **The viewer still shows trak 1.2 files**: `trak serve` converts each one, once and in
+  the background, into a cache (`--cache`), and serves the copy (DECISIONS E37).
 
 ### Changed
 
