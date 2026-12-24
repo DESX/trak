@@ -27,6 +27,9 @@ func (f *File) Refresh() (bool, error) {
 	}
 	before := f.Version()
 	if st.Size() <= f.Size() {
+		f.mu.Lock()
+		f.seen = st.Size() // a writer may have cut off a torn append
+		f.mu.Unlock()
 		return false, nil
 	}
 	if err := f.advance(st.Size()); err != nil {

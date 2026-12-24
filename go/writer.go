@@ -128,7 +128,7 @@ func openWriter(fh *os.File, name, schema string, opt *Options) (*Writer, error)
 	}
 	if w.st.size < size {
 		// Cut off a torn append, but never whole ones that can't be read.
-		if err := w.damage(size); err != nil {
+		if err := w.damage(); err != nil {
 			return nil, err
 		}
 		if err := fh.Truncate(w.st.size); err != nil {

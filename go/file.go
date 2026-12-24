@@ -2,6 +2,7 @@ package trak
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -1004,13 +1005,14 @@ func appendUint(b []byte, v uint64) []byte { return strconv.AppendUint(b, v, 10)
 // leaves and which loses nothing that was finished. A writer refuses a damaged file.
 // It is about the file as Open or the last Refresh saw it.
 func (f *File) Damage() error {
-	f.mu.Lock()
-	size, last := f.seen, f.st.size
-	f.mu.Unlock()
-	if f.writer || size <= last {
+	if f.writer {
 		return nil
 	}
-	return f.damage(size)
+	err := f.damage()
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil // a writer cut it off since, so it was torn
+	}
+	return err
 }
 
 // damage tells a damaged file from one with a torn append at the end, and returns
@@ -1023,11 +1025,16 @@ func (f *File) Damage() error {
 // from this file it isn't. A schema's line counts whatever it links to, since that may
 // be the damaged one, unless it is a file's first. When in doubt the file is damaged,
 // since cutting can't be undone.
-func (f *File) damage(size int64) error {
-	f.mu.Lock()
+//
+// It looks at what the last advance saw.
+func (f *File) damage() error {
+	f.mu.Lock() // a Refresh must not move the state meanwhile
 	defer f.mu.Unlock()
 	from := f.st.size
-	tail, err := f.read(from, size-from)
+	if f.seen <= from {
+		return nil
+	}
+	tail, err := f.read(from, f.seen-from)
 	if err != nil {
 		return err
 	}

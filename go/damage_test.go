@@ -6,6 +6,7 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -214,5 +215,81 @@ func TestNewOptObject(t *testing.T) {
 		if err := o.Decode(&x); err != nil || (x.Ctx != nil) != (i == 2) {
 			t.Errorf("item %d decodes to %+v (%v)", i, x, err)
 		}
+	}
+}
+
+// Damage looks at the file while Refresh moves on past what it is looking at.
+func TestDamageDuringRefresh(t *testing.T) {
+	name := temp(t)
+	w := create(t, name, countSchema, 50)
+	for i := 0; i < 300; i++ {
+		app(t, w, "t", strings.Repeat("x", 200))
+	}
+	w.Close()
+	whole, _ := os.ReadFile(name)
+	fh, err := os.Create(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fh.Close()
+	fh.Write(whole[:len(whole)/50])
+	f, err := Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				if err := f.Damage(); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}()
+	}
+	for at := len(whole) / 50; at < len(whole); {
+		n := min(at+37, len(whole))
+		fh.Write(whole[at:n])
+		at = n
+		if _, err := f.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(done)
+	wg.Wait()
+	if f.Version() != 300 || f.Damage() != nil {
+		t.Fatal(f.Version(), f.Damage())
+	}
+}
+
+// A torn append that a writer cut off since is no damage.
+func TestDamageAfterCut(t *testing.T) {
+	name := temp(t)
+	w := create(t, name, countSchema, 50)
+	app(t, w, "a", 1)
+	w.Close()
+	b, _ := os.ReadFile(name)
+	os.WriteFile(name, append(b, "a: 22222222"...), 0o644)
+	f, err := Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	create(t, name, "", 50).Close()
+	if err := f.Damage(); err != nil {
+		t.Error("before the refresh:", err)
+	}
+	if _, err := f.Refresh(); err != nil || f.Damage() != nil {
+		t.Error("after it:", err, f.Damage())
 	}
 }
