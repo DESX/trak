@@ -20,8 +20,11 @@ type Options struct {
 }
 
 // A new index line is due after this many appends or bytes since the last one.
+// An index line rewrites the nodes of every list changed since the one before,
+// so with many lists a short stretch makes it as large as the appends it covers
+// (docs/DECISIONS.md E31).
 const (
-	indexAppends = 1000
+	indexAppends = 4000
 	indexBytes   = 1 << 20
 )
 

@@ -320,7 +320,7 @@ What goes: the version jump, the extension count, and the copied path of tree no
 
 **The idea.** Items never move or change. So the state at a past moment is the current state with everything after that moment left out. There is no need to store old versions of the tree at all: one index that says where each item is answers every moment, by comparing positions.
 
-**The index** is one line, written now and then: after 1000 events or 1 MiB, whichever comes first.
+**The index** is one line, written now and then: after 4000 events or 1 MiB, whichever comes first.
 
 ```
 ##[ index 4000 20260302T151500.120Z ]##<letters>

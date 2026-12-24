@@ -54,7 +54,7 @@ status: failed
 
 Each `==[ … ]==` line names the item its event wrote, such as `builds.0.status.0`, and when. The trailing letters are only lengths. A removal is an event too: the item leaves the current state and stays in the past.
 
-After every 1000 events or so the file has an **index line**, which says where each item is. It repeats what the events already say, and makes three things fast in a file of any size: opening it, jumping to any row of any list, and going back to any moment.
+After every few thousand events, or every MiB, the file has an **index line**, which says where each item is. It repeats what the events already say, and makes three things fast in a file of any size: opening it, jumping to any row of any list, and going back to any moment.
 
 [docs/DECISIONS.md](docs/DECISIONS.md) records why the format is as it is, and [docs/EVENT_SIZE.md](docs/EVENT_SIZE.md) what each event costs in bytes.
 

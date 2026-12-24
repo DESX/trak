@@ -200,7 +200,7 @@ A **position** is where an append ends. The first position of a node is written 
 2. *A list:* for each old item with changes below it, in order, do 1. Then do the same for each new item with items in its own lists. Then, if it has new marks, write a marks node: if the list's last one holds fewer than 64, the new node holds its marks and the new ones, and points to the one before it; otherwise it holds the new ones and points to the last. Then, if any item is new or has a new node, and the list has more than one item, do 3 from its root. When a list outgrows its levels, the old root becomes the first child of a new one.
 3. *A branch:* do 3 for each child with a new or changed item, in order, then write the branch. *A page:* write it.
 
-**When to write one** is up to the writer. The reference writer adds a line after 1000 appends or 1 MiB since the last one, whichever comes first. There is never more than one for the same version.
+**When to write one** is up to the writer. The reference writer adds a line after 4000 appends or 1 MiB since the last one, whichever comes first. There is never more than one for the same version.
 
 ## 6. Reading
 

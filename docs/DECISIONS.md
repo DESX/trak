@@ -16,7 +16,7 @@ Considered and left out: an index only at the end of the file (it would have to 
 
 **E3. The index is redundant, and its bytes are fixed.** `check` recomputes each line and compares. A second writer can be checked the same way. A file without index lines is valid, only slower to open.
 
-**E4. An index line after 1000 appends or 1 MiB.** Opening reads back to the last one, so this bounds the work of opening, and of finding a version or a time. A smaller number costs more bytes and saves little.
+**E4. An index line after 1000 appends or 1 MiB** (4000 since E31). Opening reads back to the last one, so this bounds the work of opening, and of finding a version or a time. A smaller number costs more bytes and saves little.
 
 **E5. No version count per object.** 1.2 objects had their own version numbers, for stepping through one object's history. They cost about a third of every footer. `Changes(after, upTo, path)` and the viewer's ◂ ▸ find the same versions by reading event lines.
 
@@ -75,6 +75,8 @@ Considered and left out: an index only at the end of the file (it would have to 
 **E25. No search box yet.** `trak search` covers it, and Bittle has its own widgets.
 
 **E30. Stepping to the next change skips through the index.** A path's entry in an index line changes whenever anything under it does, and never changes back, since nodes are only ever written anew and counts only grow. So a binary search over index lines finds the stretch with the next change, and only that stretch is read. An entry may change when nothing under the path did; that costs a read, never a missed change.
+
+**E31. An index line after 4000 appends, not 1000** (still at most 1 MiB). An index line rewrites the nodes of every list that changed since the one before. In a file of 50 sessions with eight lists each and small events, Bittle's shape, that made the index 78 bytes per event, as much as the payload. At 4000 it is 23, and the file is 21% smaller. Files with large events, such as Sophie's, are unchanged: 1 MiB comes first there. The cost is a longer stretch after the last index line for a reader to read when it opens: at worst 4000 small appends, 11 ms in Go and 33 ms in the JS reader after making its line parsing cheaper. Readers don't depend on where index lines are, so files written either way read the same everywhere.
 
 # trak 1.2
 
