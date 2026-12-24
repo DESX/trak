@@ -54,6 +54,49 @@ function firstWhere(n, ok) {
   return lo;
 }
 
+/**
+ * Promises of values by key, the oldest dropped first once their weight, a
+ * count unless `weigh` says otherwise, passes `max`. A failed load is dropped.
+ */
+class Cache {
+  constructor(max, weigh = () => 1) {
+    this.max = max;
+    this.weigh = weigh;
+    this.map = new Map(); // key → { p, w }, oldest first
+    this.used = 0;
+  }
+
+  set(key, value) {
+    const had = this.map.get(key);
+    if (had) {
+      this.map.delete(key);
+      this.used -= had.w;
+    }
+    this.get(key, () => Promise.resolve(value));
+  }
+
+  get(key, load) {
+    const had = this.map.get(key);
+    if (had) return had.p;
+    const e = { p: load(), w: 0 };
+    this.map.set(key, e);
+    e.p.then(
+      (v) => {
+        if (this.map.get(key) !== e) return;
+        e.w = this.weigh(v);
+        this.used += e.w;
+        for (const [k, old] of this.map) {
+          if (this.used <= this.max || old === e) break;
+          this.map.delete(k);
+          this.used -= old.w;
+        }
+      },
+      () => this.map.get(key) === e && this.map.delete(key),
+    );
+    return e.p;
+  }
+}
+
 export class TrakFile {
   /** Open a file over a source. Options: { blockSize, maxBytes, log }. */
   static async open(source, opts = {}) {
@@ -69,9 +112,11 @@ export class TrakFile {
     this.magic = "";
     this.schemas = []; // { start, end, schema }, oldest first
     this.st = null;
-    this.records = new Map(); // end → Promise of a laid out append
-    this.indexes = new Map(); // end → Promise of a parsed index line
-    this.segments = new Map(); // an index line's end → Promise of the appends before it
+    this.records = new Cache(100_000); // end → a laid out append
+    // end → a parsed index line, bounded by the lines' length: parsed, a line
+    // takes several times that, and in a file of many lists one can be 400 KB.
+    this.indexes = new Cache(16 << 20, (x) => x.end - x.start);
+    this.segments = new Cache(64); // an index line's end → the appends before it
   }
 
   /** The newest schema. */
@@ -99,15 +144,8 @@ export class TrakFile {
 
   // Records.
 
-  cached(map, max, key, load) {
-    let p = map.get(key);
-    if (!p) {
-      p = load();
-      map.set(key, p);
-      p.catch?.(() => map.delete(key));
-      if (map.size > max) for (const k of [...map.keys()].slice(0, max >> 2)) map.delete(k);
-    }
-    return p;
+  cached(cache, key, load) {
+    return cache.get(key, load);
   }
 
   async rawRecord(end) {
@@ -118,7 +156,7 @@ export class TrakFile {
 
   /** The append ending at `end`, laid out. */
   record(end) {
-    return this.cached(this.records, 100_000, end, async () => {
+    return this.cached(this.records, end, async () => {
       const r = await this.rawRecord(end);
       if (r.kind !== "append") throw new FormatError("no append ends here", end);
       return layout(r, schemaAt(this.schemas, r.start).schema);
@@ -126,7 +164,7 @@ export class TrakFile {
   }
 
   index(end) {
-    return this.cached(this.indexes, 400, end, async () => {
+    return this.cached(this.indexes, end, async () => {
       const r = await this.rawRecord(end);
       if (r.kind !== "index") throw new FormatError("no index line ends here", end);
       return parseIndex(r);
@@ -237,7 +275,7 @@ export class TrakFile {
         throw new FormatError(`the index line doesn't follow version ${tree.version}`, tree.start);
       }
       schemas = await this.loadSchemas(schemas, tree.schema);
-      this.indexes.set(tree.end, Promise.resolve(tree));
+      this.indexes.set(tree.end, tree);
       st = new State(tree, tree.end);
     } else if (!st) {
       if (recs[recs.length - 1].kind !== "schema") throw new FormatError("the file must start with its schema", FIRST);
@@ -260,7 +298,7 @@ export class TrakFile {
     }
     const last = recs[recs.length - 1];
     if (last?.kind === "append") checkBody(last, await this.blocks.read(last.start, last.footer - last.start));
-    for (const r of recs) if (r.kind === "append") this.records.set(r.end, Promise.resolve(r));
+    for (const r of recs) if (r.kind === "append") this.records.set(r.end, r);
     this.schemas = schemas;
     this.st = st;
   }
@@ -395,7 +433,7 @@ export class TrakFile {
 
   /** The appends between the index line before x and x, oldest first. */
   segment(x) {
-    return this.cached(this.segments, 64, x.end, async () => {
+    return this.cached(this.segments, x.end, async () => {
       const out = (await this.back(x.start, Math.max(x.prev, FIRST))).filter((r) => r.kind === "append").reverse();
       if (out[out.length - 1]?.version !== x.version) throw new FormatError(`the index line doesn't follow version ${x.version}`, x.start);
       return out;
