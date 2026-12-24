@@ -36,21 +36,26 @@ var uiFiles embed.FS
 //	/viewer/api/files     a JSON listing of one directory: ?dir=sub/dir
 //	/viewer/api/read      byte ranges of one file: ?path=P&r=off+len,off+len…
 //	/viewer/files/PATH    a .trak file, with HEAD and Range support
+//
+// A trak 1.2 file is shown as a 2.0 copy, made in the background (see converted).
 type server struct {
 	root string // absolute, symlinks resolved
 	ui   http.Handler
+	old  *converted
 }
 
-func newServer(root string) (*server, error) {
+// newServer serves root, keeping 2.0 copies of its 1.2 files in cache, by
+// default the user's cache directory.
+func newServer(root, cache string) (*server, error) {
 	sub, err := fs.Sub(uiFiles, "ui")
 	if err != nil {
 		return nil, err
 	}
-	return newServerFS(root, sub)
+	return newServerFS(root, sub, cache)
 }
 
 // newServerFS serves the viewer from ui, which holds viewer/ and js/src/.
-func newServerFS(root string, ui fs.FS) (*server, error) {
+func newServerFS(root string, ui fs.FS, cache string) (*server, error) {
 	abs, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
@@ -62,7 +67,14 @@ func newServerFS(root string, ui fs.FS) (*server, error) {
 	if st, err := os.Stat(real); err != nil || !st.IsDir() {
 		return nil, fmt.Errorf("%s is not a directory", root)
 	}
-	return &server{root: real, ui: http.FileServer(http.FS(ui))}, nil
+	if cache == "" {
+		if cache, err = os.UserCacheDir(); err != nil {
+			cache = os.TempDir()
+		}
+		cache = filepath.Join(cache, "trak", "converted")
+	}
+	old := newConverted(cache)
+	return &server{root: real, ui: http.FileServer(http.FS(ui)), old: old}, nil
 }
 
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -165,7 +177,7 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 			out.Dirs = append(out.Dirs, name)
 		case info.Mode().IsRegular() && strings.HasSuffix(name, ".trak"):
 			e := fileEntry{Name: name, Size: info.Size(), Modified: info.ModTime().UTC().Format(time.RFC3339)}
-			e.Desc, e.Error = describe(real)
+			e.Desc, e.Error = s.describe(real)
 			out.Files = append(out.Files, e)
 		}
 	}
@@ -177,7 +189,14 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 }
 
 // describe returns a file's description from its schema.
-func describe(name string) (desc, problem string) {
+func (s *server) describe(name string) (desc, problem string) {
+	if isOld(name) {
+		copy, msg := s.old.copyOf(name) // starts the conversion, so it is ready sooner
+		if copy == "" {
+			return msg, ""
+		}
+		name = copy
+	}
 	f, err := trak.Open(name)
 	if err != nil {
 		return "", err.Error()
@@ -196,6 +215,15 @@ func (s *server) open(w http.ResponseWriter, r *http.Request, rel string) (*os.F
 	if err != nil || !strings.HasSuffix(real, ".trak") {
 		http.NotFound(w, r)
 		return nil, nil
+	}
+	if isOld(real) {
+		copy, msg := s.old.copyOf(real)
+		if copy == "" {
+			w.Header().Set("Retry-After", "30")
+			http.Error(w, msg, http.StatusServiceUnavailable)
+			return nil, nil
+		}
+		real = copy
 	}
 	f, err := os.Open(real)
 	if err != nil {
@@ -291,9 +319,9 @@ func serve(out io.Writer, a args, stop <-chan struct{}) error {
 	var s *server
 	var err error
 	if dev := a.flags["dev"]; dev != "" {
-		s, err = newServerFS(a.pos[0], os.DirFS(dev)) // the repo, for working on the viewer
+		s, err = newServerFS(a.pos[0], os.DirFS(dev), a.flags["cache"]) // the repo, for working on the viewer
 	} else {
-		s, err = newServer(a.pos[0])
+		s, err = newServer(a.pos[0], a.flags["cache"])
 	}
 	if err != nil {
 		return err

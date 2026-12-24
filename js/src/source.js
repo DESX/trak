@@ -79,7 +79,7 @@ export class ServeSource {
   }
   async refresh() {
     const res = await fetch(`${this.api}?path=${encodeURIComponent(this.path)}&r=`, { cache: "no-store" });
-    if (!res.ok) throw new Error(`${this.path}: ${res.status} ${await res.text()}`);
+    if (!res.ok) throw Object.assign(new Error(`${this.path}: ${res.status} ${await res.text()}`), { status: res.status });
     this.size = Number(res.headers.get("x-trak-size"));
     return this.size;
   }

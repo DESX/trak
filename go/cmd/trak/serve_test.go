@@ -79,7 +79,7 @@ func fetch(t *testing.T, h http.Handler, method, url string, header map[string]s
 
 func TestServeListing(t *testing.T) {
 	dir, data := serveDir(t)
-	s, err := newServer(dir)
+	s, err := newServer(dir, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestServeListing(t *testing.T) {
 
 func TestServeRead(t *testing.T) {
 	dir, data := serveDir(t)
-	s, _ := newServer(dir)
+	s, _ := newServer(dir, t.TempDir())
 	res := fetch(t, s, "GET", "/viewer/api/read?path=a.trak&r=0+9,20+5,0+0,100+10", nil)
 	body, _ := io.ReadAll(res.Body)
 	want := string(data[0:9]) + string(data[20:25]) + string(data[100:110])
@@ -150,7 +150,7 @@ func TestServeRead(t *testing.T) {
 
 func TestServeFiles(t *testing.T) {
 	dir, data := serveDir(t)
-	s, _ := newServer(dir)
+	s, _ := newServer(dir, t.TempDir())
 	res := fetch(t, s, "GET", "/viewer/files/a.trak", map[string]string{"Range": "bytes=0-8"})
 	body, _ := io.ReadAll(res.Body)
 	if res.StatusCode != http.StatusPartialContent || string(body) != "trak 2.0\n" {
@@ -174,7 +174,7 @@ func TestServeViewerAndPrefix(t *testing.T) {
 	var out lockedBuffer
 	done := make(chan error, 1)
 	go func() {
-		done <- serve(&out, args{pos: []string{dir}, flags: map[string]string{"addr": "127.0.0.1:0", "prefix": "/trak/"}}, stop)
+		done <- serve(&out, args{pos: []string{dir}, flags: map[string]string{"addr": "127.0.0.1:0", "prefix": "/trak/", "cache": t.TempDir()}}, stop)
 	}()
 	var base string
 	for i := 0; i < 100 && base == ""; i++ {
@@ -233,4 +233,59 @@ func TestEmbeddedUIIsFresh(t *testing.T) {
 func itoa(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)
+}
+
+// A trak 1.2 file is served as a 2.0 copy, once it is converted.
+func TestServeOld(t *testing.T) {
+	dir := t.TempDir()
+	old, err := os.ReadFile(filepath.Join("..", "..", "internal", "convert", "testdata", "001-ci.trak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(dir, "old.trak")
+	if err := os.WriteFile(src, old, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := newServer(dir, t.TempDir())
+	defer s.old.busy.Wait()
+	wait := func() []byte {
+		t.Helper()
+		for i := 0; i < 500; i++ {
+			res := fetch(t, s, "GET", "/viewer/files/old.trak", nil)
+			body, _ := io.ReadAll(res.Body)
+			if res.StatusCode == 200 {
+				return body
+			}
+			if res.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(body), "1.2") {
+				t.Fatalf("status %d: %s", res.StatusCode, body)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("never converted")
+		return nil
+	}
+	first := wait()
+	if !bytes.HasPrefix(first, []byte("trak 2.")) {
+		t.Fatalf("served %.20q", first)
+	}
+	res := fetch(t, s, "GET", "/viewer/api/files", nil)
+	var l listing
+	if err := json.NewDecoder(res.Body).Decode(&l); err != nil || len(l.Files) != 1 || l.Files[0].Error != "" {
+		t.Errorf("listing %+v, %v", l.Files, err)
+	}
+	if got := fetch(t, s, "GET", "/viewer/api/read?path=old.trak&r=0+5", nil); got.Header.Get("X-Trak-Size") != itoa(len(first)) {
+		t.Errorf("read: size %s, want the copy's %d", got.Header.Get("X-Trak-Size"), len(first))
+	}
+	// The file changes: until the new copy is ready the old one is served.
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(src, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if body := wait(); !bytes.Equal(body, first) {
+		t.Errorf("the copy of the same content differs")
+	}
+	s.old.busy.Wait()
+	if copies, _ := filepath.Glob(filepath.Join(s.old.dir, "*")); len(copies) != 1 {
+		t.Errorf("cache holds %v, want only the newest copy", copies)
+	}
 }

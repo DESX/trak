@@ -181,7 +181,7 @@ class App {
     let o = this.open.get(path);
     if (!o) {
       try {
-        o = await this.load(path, path.split("/").pop(), () => ServeSource.open(`${API}/read`, path));
+        o = await this.load(path, path.split("/").pop(), () => this.serveSource(path));
       } catch (e) {
         this.setStatus(`Can't open ${path}: ${e.message}`, true);
         throw e;
@@ -192,6 +192,20 @@ class App {
       }
     }
     return o;
+  }
+
+  // A trak 1.2 file is converted by the server before it can be shown: until it
+  // is ready the server answers 503, and the viewer says so and asks again.
+  async serveSource(path) {
+    for (let wait = 1000; ; wait = Math.min(2 * wait, 10_000)) {
+      try {
+        return await ServeSource.open(`${API}/read`, path);
+      } catch (e) {
+        if (e.status !== 503 || new URLSearchParams(location.hash.slice(1)).get("f") !== path) throw e;
+        this.setStatus(`${path}: ${e.message.replace(/^.*?503 /, "")}`);
+        await new Promise((r) => setTimeout(r, wait));
+      }
+    }
   }
 
   activate(o) {

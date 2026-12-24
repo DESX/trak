@@ -14,7 +14,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -41,6 +41,9 @@ if (!data) {
   const gen = exe("sophie-gen");
   execFileSync("go", ["build", "-o", gen, "./cmd/sophie-gen"], { cwd: join(repo, "go"), stdio: "inherit" });
   execFileSync(gen, ["-q", "--size", "40MB", "--seed", "1", join(data, "sophie.trak")], { stdio: "inherit" });
+  // A trak 1.2 file, which the server shows through a 2.0 copy.
+  mkdirSync(join(data, "old"));
+  copyFileSync(join(repo, "go", "internal", "convert", "testdata", "004-nested.trak"), join(data, "old", "nested.trak"));
 }
 
 before(async () => {
@@ -49,7 +52,7 @@ before(async () => {
     bin = exe("trak");
     execFileSync("go", ["build", "-o", bin, "./cmd/trak"], { cwd: join(repo, "go"), stdio: "inherit" });
   }
-  server = spawn(bin, ["serve", data, "--addr", "127.0.0.1:0", "--prefix", "/trak"], { stdio: ["ignore", "pipe", "inherit"] });
+  server = spawn(bin, ["serve", data, "--addr", "127.0.0.1:0", "--prefix", "/trak", "--cache", join(work, "cache")], { stdio: ["ignore", "pipe", "inherit"] });
   base = await new Promise((ok, fail) => {
     let out = "";
     server.stdout.on("data", (b) => {
@@ -133,6 +136,17 @@ describe("viewer", () => {
     assert.equal(await p.$$eval(".picker-list .file .pick-desc:not(.error)", (els) => els.length), names.length);
     assert.ok((await p.textContent(".picker-where")).startsWith("/"));
     assert.deepEqual(p.errors, []);
+    await p.close();
+  });
+
+  test("opens a trak 1.2 file", { skip: !readdirSync(data).includes("old") }, async () => {
+    const p = await page();
+    await p.goto(`${base}#f=old%2Fnested.trak`);
+    // The server answers 503 until its copy is ready, and the viewer asks again:
+    // conversion of a file this small takes milliseconds, then the root shows.
+    await p.waitForSelector(".line >> text=items", { timeout: 30_000 });
+    assert.ok(await p.evaluate(() => window.trakApp.current.file.version > 0));
+    assert.deepEqual(p.errors.filter((e) => !e.includes("503")), []);
     await p.close();
   });
 

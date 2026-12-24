@@ -7,7 +7,8 @@
 //	                                now, at a version or at a time
 //	trak search FILE TEXT [--under PATH] [--max N]   find text in values, newest first
 //	trak convert OLD NEW            rewrite a trak 1.2 file as 2.0
-//	trak serve DIR [--addr A] [--prefix /p]   the browser viewer
+//	trak serve DIR [--addr A] [--prefix /p] [--cache D]   the browser viewer; 1.2 files
+//	                                are shown through 2.0 copies kept in D
 package main
 
 import (
@@ -33,7 +34,7 @@ const usage = `usage:
   trak get FILE PATH [--at VERSION or TIME]
   trak search FILE TEXT [--under PATH] [--max 100]
   trak convert OLD NEW
-  trak serve DIR [--addr 127.0.0.1:8765] [--prefix /path]`
+  trak serve DIR [--addr 127.0.0.1:8765] [--prefix /path] [--cache DIR]`
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
