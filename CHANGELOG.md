@@ -63,6 +63,13 @@ Found by an independent review; the first four could lose data.
 - A writer no longer cuts whole records off after a damaged one: it refuses the file
   (DECISIONS E38). `File.Damage` tells a reader that a file holds more than it shows, and
   the `trak` commands warn. Finding the damage takes one walk, not one per later record.
+- The writer also refuses when two schemas follow the damage, when the LF before a removal
+  is damaged, and when the last line of a group is (E42). When it refuses a schema, it no
+  longer cuts off a torn end first.
+- `File.Damage` no longer panics when another goroutine's `Refresh` runs at the same time,
+  and reading a file with a damaged index line returns an error where it could panic.
+- Opening is fast again after a torn text of many lines like records, and in JS after
+  damage with many records behind it or a long unfinished group: one walk each.
 - `trak convert` refuses a damaged 1.2 file, where it dropped every event after the damage
   without a word, and reports the bytes of an unfinished append it leaves out (E39).
 - `Bulk` ends when fn panics. Appends after it were held in memory and reported as written.
