@@ -1,0 +1,69 @@
+{
+ "dumps": {
+  "0": {
+   "jobs": [],
+   "on": []
+  },
+  "1": {
+   "jobs": [],
+   "on": [
+    "true"
+   ]
+  },
+  "2": {
+   "jobs": [
+    {
+     "done": "false",
+     "kept": "true",
+     "name": "a",
+     "quiet": "true"
+    }
+   ],
+   "on": [
+    "true"
+   ]
+  },
+  "3": {
+   "jobs": [
+    {
+     "done": "false",
+     "kept": "true",
+     "name": "a",
+     "quiet": "true"
+    },
+    {
+     "done": "true",
+     "kept": "false",
+     "name": "b",
+     "quiet": null
+    }
+   ],
+   "on": [
+    "true"
+   ]
+  },
+  "4": {
+   "jobs": [
+    {
+     "done": "false",
+     "kept": "true",
+     "name": "a",
+     "quiet": "true"
+    },
+    {
+     "done": "true",
+     "kept": "false",
+     "name": "b",
+     "quiet": null
+    }
+   ],
+   "on": [
+    "true",
+    "false"
+   ]
+  }
+ },
+ "removed": {},
+ "size": 392,
+ "version": 4
+}

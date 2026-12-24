@@ -158,6 +158,12 @@ func vectors() []vector {
 			app("builds.5.steps", map[string]any{"what": "make"})
 		}},
 		{name: "valid/010-torn-tail", schema: ciSchema, every: 5, steps: ci, tail: "user: someone\n--[ log ]--\nhalf a"},
+		{name: "valid/013-bool", schema: boolSchema, steps: func(app func(string, any), w *Writer) {
+			app("on", true)
+			app("jobs", map[string]any{"name": "a", "done": false, "quiet": true})
+			app("jobs", map[string]any{"name": "b", "done": true, "kept": false})
+			app("on", false)
+		}},
 		{name: "valid/011-group", schema: ciSchema, every: 3, steps: group},
 		{name: "valid/012-unfinished-group", schema: ciSchema, every: 3, steps: group, torn: true, patch: func(b []byte) []byte {
 			// The group's last line and the index line after it.

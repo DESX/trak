@@ -4,7 +4,7 @@ import { SchemaError } from "./errors.js";
 
 export const Kind = Object.freeze({ str: "str", text: "text", num: "num", enum: "enum", path: "path", object: "object", list: "list" });
 
-const BUILTIN = new Set(["str", "text", "num", "enum", "path", "list", "opt", "object", "root"]);
+const BUILTIN = new Set(["str", "text", "num", "bool", "enum", "path", "list", "opt", "object", "root"]);
 const LEAVES = new Set(["str", "text", "num", "path"]);
 const NUM = /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$/;
 const isNameStart = (c) => c === "_" || (c >= "A" && c <= "Z") || (c >= "a" && c <= "z");
@@ -28,6 +28,8 @@ export class Field {
     this.kind = null;
     this.optional = false;
     this.words = [];
+    /** bool: an enum of false and true. */
+    this.bool = false;
     this.type = null;
     this.item = null;
     this.hasDefault = false;
@@ -40,7 +42,8 @@ export class Field {
   get typeString() {
     let s = this.kind;
     if (s === Kind.list) return `list(${this.item.typeString})`;
-    if (s === Kind.enum) s = `enum(${this.words.join(", ")})`;
+    if (this.bool) s = "bool";
+    else if (s === Kind.enum) s = `enum(${this.words.join(", ")})`;
     else if (s === Kind.object) s = this.type?.name || "{ … }";
     return this.optional ? `opt(${s})` : s;
   }
@@ -271,6 +274,10 @@ export function parseSchema(text) {
       expect(")");
     } else if (t.kind === "n" && LEAVES.has(t.text)) {
       f.kind = t.text;
+    } else if (t.kind === "n" && t.text === "bool") {
+      f.kind = Kind.enum;
+      f.words = ["false", "true"];
+      f.bool = true;
     } else if (t.kind === "n" && t.text === "enum") {
       expect("(");
       for (;;) {

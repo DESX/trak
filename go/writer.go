@@ -5,6 +5,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -252,8 +253,14 @@ func (w *Writer) add(st *state, list string, value any, t time.Time) (Append, er
 	w.body, w.lens, w.into = w.body[:0], w.lens[:0], st
 	if f.Item.Kind == KindObject {
 		o, ok := value.(map[string]any)
+		if sv, isStruct := asStruct(value); !ok && isStruct {
+			if o, err = structMap(f.Item.Type, sv, ""); err != nil {
+				return Append{}, err
+			}
+			ok = true
+		}
 		if !ok && value != nil {
-			return Append{}, valueErr("%s needs a map[string]any, not %T", list, value)
+			return Append{}, valueErr("%s needs a map[string]any or a struct, not %T", list, value)
 		}
 		err = w.object(f.Item.Type, o, "")
 	} else {
@@ -586,6 +593,13 @@ func (w *Writer) object(t *Type, m map[string]any, prefix string) error {
 				continue
 			}
 			sub, ok := val.(map[string]any)
+			if sv, isStruct := asStruct(val); has && !ok && isStruct {
+				var err error
+				if sub, err = structMap(f.Type, sv, rel+"."); err != nil {
+					return err
+				}
+				ok = true
+			}
 			if has && !ok {
 				return valueErr("%s needs a map[string]any, not %T", rel, val)
 			}
@@ -624,6 +638,11 @@ func (w *Writer) leaf(f *Field, rel string, val any) error {
 		s, num = []byte(x), false
 	case []byte:
 		s, num = x, false
+	case bool:
+		if !f.Bool {
+			return valueErr("%s is a %s, not a bool", rel, typeExprOf(f))
+		}
+		s, num = []byte(strconv.FormatBool(x)), false
 	case int:
 		s = strconv.AppendInt(nil, int64(x), 10)
 	case int32:
@@ -642,6 +661,27 @@ func (w *Writer) leaf(f *Field, rel string, val any) error {
 	case nil:
 		return valueErr("%s is missing", rel)
 	default:
+		// Named types, such as type Kind string.
+		switch rv := reflect.ValueOf(val); rv.Kind() {
+		case reflect.String:
+			return w.leaf(f, rel, rv.String())
+		case reflect.Bool:
+			return w.leaf(f, rel, rv.Bool())
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			return w.leaf(f, rel, rv.Int())
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+			return w.leaf(f, rel, rv.Uint())
+		case reflect.Float32, reflect.Float64:
+			return w.leaf(f, rel, rv.Float())
+		case reflect.Slice:
+			if rv.Type().Elem().Kind() == reflect.Uint8 {
+				return w.leaf(f, rel, rv.Bytes())
+			}
+		case reflect.Pointer:
+			if !rv.IsNil() {
+				return w.leaf(f, rel, rv.Elem().Interface())
+			}
+		}
 		return valueErr("%s: can't write a %T", rel, val)
 	}
 	if num && f.Kind != KindNum {

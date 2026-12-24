@@ -1,0 +1,18 @@
+trak 2.0
+root flags {
+  on: list(bool) = false,
+  jobs: list({ name: str, done: bool, quiet: opt(bool), kept: bool = true }),
+}
+##[ schema ]##ePA
+on: true
+==[ on.0 1 20261113T090001.000Z ]==JE
+name: a
+done: false
+quiet: true
+==[ jobs.0 2 20261113T090002.000Z ]==bGBFFA
+name: b
+done: true
+kept: false
+==[ jobs.1 3 20261113T090003.000Z ]==bFBEAG
+on: false
+==[ on.1 4 20261113T090004.000Z ]==KF

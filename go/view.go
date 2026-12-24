@@ -568,6 +568,24 @@ func (l Leaf) Num() (float64, error) {
 	return strconv.ParseFloat(string(b), 64)
 }
 
+// Bool reads a bool, or any value that is true or false.
+func (l Leaf) Bool() (bool, error) {
+	if !l.Present {
+		return false, notFound("%s is absent", l.Path)
+	}
+	b, err := l.Head(6)
+	if err != nil {
+		return false, err
+	}
+	switch string(b) {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	}
+	return false, valueErr("%s is %q, not true or false", l.Path, b)
+}
+
 // Created describes the append that wrote the value.
 func (l Leaf) Created() (Append, error) {
 	if l.end == 0 {

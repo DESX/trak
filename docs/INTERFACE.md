@@ -11,6 +11,7 @@ The schema is a tree. Braces hold fields. Everything else is a word, or a word w
 | `str` | One line of text |
 | `text` | Long text, written as a block |
 | `num` | A number |
+| `bool` | `true` or `false` |
 | `path` | A link to another value in the file |
 | `enum(a, b)` | One of these words |
 | `list(T)` | Any number of T, with their whole history |
@@ -210,8 +211,32 @@ func (l Leaf) String() string
 func (l Leaf) Bytes() ([]byte, error)
 func (l Leaf) Head(n int) ([]byte, error)  // at most the first n bytes
 func (l Leaf) Num() (float64, error)
+func (l Leaf) Bool() (bool, error)
 func (l Leaf) Created() (Append, error)    // the event that wrote it
 ```
+
+**Go structs.** `Decode` fills a struct from an object, reading its append once, and `Append` takes a struct where it takes a map. `Items` reads rows of a list into a slice.
+
+```go
+func (o *Object) Decode(dst any) error
+func Items[T any](l *List, lo, hi uint64) ([]T, error) // rows lo ≤ i < hi, as Range
+
+type Turn struct {
+	Path    string       `trak:",path"`    // "sessions.12.turns.40"
+	Created trak.Append  `trak:",created"` // its version and time
+	Kind    string
+	Prompt  string
+	Exit    *trak.List   // a list of objects stays a list
+}
+turns, err := trak.Items[Turn](l, 0, l.Len())
+
+var s struct{ Model string; Approve bool; Watchdog struct{ W1, W2 float64 } }
+v.Object("defaults").Decode(&s) // a list of values gives its current value
+```
+
+- A struct field goes with the schema field of the same name in any case, or the one its tag names: `trak:"exit_code"`. `trak:"-"` leaves it out, and so does a field without a tag that matches nothing. A tag that matches nothing is an error.
+- Values go into strings, `[]byte`, bools, ints, uints and floats, named types such as `type Kind string` included. A pointer is nil when the value is absent, and writing leaves a nil pointer out, as it does an enum that is `""`.
+- Writing leaves lists out: their items are appended separately.
 
 A table is `Len` for the scrollbar and `Range(top, top+rows, …)` for what shows. Any page of any list costs a handful of small reads.
 

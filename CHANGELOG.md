@@ -22,6 +22,9 @@ A new format, trak 2.0. `trak convert` rewrites 1.2 files. See
 - **Subscriptions**: `Subscribe`, `Wait` and `Changes`, in the writer's process or another.
 - **Search**: `File.Search`, and `trak search`.
 - `Writer.Bulk`, for writing a great many events at once.
+- A `bool` type, `true` or `false`. The writer takes a Go `bool`, and `Leaf.Bool` reads one.
+- Go structs: `Object.Decode` fills one from an item, `Append` takes one, and `Items`
+  reads rows of a list into a slice.
 - `Writer.Together`, for appends that belong together: after a crash the file holds all of
   them or none. Each line of a group but the last starts with `=&[`.
 - `trak convert`, and `trak get --at` with a time.

@@ -29,6 +29,7 @@ type Field struct {
 	Kind       Kind
 	Optional   bool     // opt(T)
 	Words      []string // enum words
+	Bool       bool     // bool: an enum of false and true
 	Type       *Type    // an object: its type; a list of objects: the item type
 	Item       *Field   // a list: the item, named like the list
 	HasDefault bool     // a leaf, or a list of leaves, with a default
@@ -383,7 +384,7 @@ func (p *schemaParser) parse() (*Schema, error) {
 
 func isBuiltin(name string) bool {
 	switch name {
-	case "str", "text", "num", "enum", "path", "list", "opt", "object", "root":
+	case "str", "text", "num", "bool", "enum", "path", "list", "opt", "object", "root":
 		return true
 	}
 	return false
@@ -471,6 +472,8 @@ func (p *schemaParser) typeExpr(f *Field, refs *[]pending, in string) error {
 		f.Kind = KindNum
 	case t.kind == 'n' && t.text == "path":
 		f.Kind = KindPath
+	case t.kind == 'n' && t.text == "bool":
+		f.Kind, f.Words, f.Bool = KindEnum, []string{"false", "true"}, true
 	case t.kind == 'n' && t.text == "enum":
 		if _, err := p.expect("("); err != nil {
 			return err
@@ -551,6 +554,8 @@ func typeExprOf(f *Field) string {
 	switch {
 	case f.Kind == KindList:
 		return "list(" + typeExprOf(f.Item) + ")"
+	case f.Bool:
+		s = "bool"
 	case f.Kind == KindEnum:
 		s = "enum(" + strings.Join(f.Words, ", ") + ")"
 	case f.Kind == KindObject && f.Type != nil && f.Type.Name != "":

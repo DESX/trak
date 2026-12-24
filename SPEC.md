@@ -31,6 +31,7 @@ trak is an append-only, human-readable text file holding one tree of structured 
 | `str` | Text, written on the line of its name |
 | `text` | Text, written as a block |
 | `num` | A number |
+| `bool` | `true` or `false`, the same as `enum(false, true)` |
 | `enum(a, b)` | One of these words |
 | `path` | The path of something already in the file |
 | `name` | An object type defined in the schema |
@@ -41,7 +42,7 @@ trak is an append-only, human-readable text file holding one tree of structured 
 ```
 schema  = { ("root" | "object") name "{" { field "," } "}" }
 field   = name ":" type [ "=" default ]
-type    = "str" | "text" | "num" | "path" | name | "{" { field "," } "}"
+type    = "str" | "text" | "num" | "bool" | "path" | name | "{" { field "," } "}"
         | "enum" "(" name { "," name } ")" | "list" "(" type ")" | "opt" "(" type ")"
 default = string | number | name
 ```
@@ -76,7 +77,7 @@ A file can be given a new schema at any point. It must be able to read what is a
 
 - The root keeps its name, and a field that refers to a named type keeps that name.
 - No field is dropped. No field changes type, except between `str` and `text`, and from T to `opt(T)`. An `opt(T)` may become T if T gets a default.
-- An enum may gain words, not lose them.
+- An enum may gain words, not lose them. A `bool` is an enum of `false` and `true`.
 - A new field is a list, an `opt`, or has a default. A new nested object holds only such fields.
 - Defaults, descriptions and the order of fields may change.
 
