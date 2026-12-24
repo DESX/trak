@@ -623,9 +623,17 @@ func (w *Writer) object(t *Type, m map[string]any, prefix string) error {
 				return err
 			}
 		case has:
-			if err := w.leaf(f, rel, val); err != nil {
+			s, err := w.value(f, rel, val)
+			if err != nil {
 				return err
 			}
+			if f.HasDefault && string(s) == f.Default {
+				// The reader gives the default, from the schema this append is
+				// laid out by, even if a later schema changes it (SPEC §2).
+				w.lens = AppendVLQ(w.lens, 0)
+				continue
+			}
+			w.put(f, rel, s)
 		case f.Optional || f.HasDefault:
 			w.lens = AppendVLQ(w.lens, 0)
 		default:
@@ -643,7 +651,28 @@ func (w *Writer) object(t *Type, m map[string]any, prefix string) error {
 }
 
 // leaf encodes one present leaf.
+// leaf writes a plain value.
 func (w *Writer) leaf(f *Field, rel string, val any) error {
+	s, err := w.value(f, rel, val)
+	if err != nil {
+		return err
+	}
+	w.put(f, rel, s)
+	return nil
+}
+
+// put writes a plain value's bytes and length.
+func (w *Writer) put(f *Field, rel string, s []byte) {
+	n := uint64(len(s))
+	if f.Optional || f.HasDefault {
+		n++
+	}
+	w.lens = AppendVLQ(w.lens, n)
+	w.body = appendLeaf(w.body, f, rel, s)
+}
+
+// value turns a Go value into a plain value's bytes, and checks them.
+func (w *Writer) value(f *Field, rel string, val any) ([]byte, error) {
 	var s []byte
 	num := true
 	switch x := val.(type) {
@@ -653,7 +682,7 @@ func (w *Writer) leaf(f *Field, rel string, val any) error {
 		s, num = x, false
 	case bool:
 		if f.Kind != KindEnum {
-			return valueErr("%s is a %s, not a bool", rel, typeExprOf(f))
+			return nil, valueErr("%s is a %s, not a bool", rel, typeExprOf(f))
 		}
 		s, num = []byte(strconv.FormatBool(x)), false
 	case int:
@@ -668,44 +697,44 @@ func (w *Writer) leaf(f *Field, rel string, val any) error {
 		s = strconv.AppendUint(nil, x, 10)
 	case float32:
 		if math.IsNaN(float64(x)) || math.IsInf(float64(x), 0) {
-			return valueErr("%s: %v is not a num", rel, x)
+			return nil, valueErr("%s: %v is not a num", rel, x)
 		}
 		s = strconv.AppendFloat(nil, float64(x), 'g', -1, 32)
 	case float64:
 		if math.IsNaN(x) || math.IsInf(x, 0) {
-			return valueErr("%s: %v is not a num", rel, x)
+			return nil, valueErr("%s: %v is not a num", rel, x)
 		}
 		s = strconv.AppendFloat(nil, x, 'g', -1, 64)
 	case nil:
-		return valueErr("%s is missing", rel)
+		return nil, valueErr("%s is missing", rel)
 	default:
 		// Named types, such as type Kind string.
 		switch rv := reflect.ValueOf(val); rv.Kind() {
 		case reflect.String:
-			return w.leaf(f, rel, rv.String())
+			return w.value(f, rel, rv.String())
 		case reflect.Bool:
-			return w.leaf(f, rel, rv.Bool())
+			return w.value(f, rel, rv.Bool())
 		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-			return w.leaf(f, rel, rv.Int())
+			return w.value(f, rel, rv.Int())
 		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-			return w.leaf(f, rel, rv.Uint())
+			return w.value(f, rel, rv.Uint())
 		case reflect.Float32:
-			return w.leaf(f, rel, float32(rv.Float()))
+			return w.value(f, rel, float32(rv.Float()))
 		case reflect.Float64:
-			return w.leaf(f, rel, rv.Float())
+			return w.value(f, rel, rv.Float())
 		case reflect.Slice:
 			if rv.Type().Elem().Kind() == reflect.Uint8 {
-				return w.leaf(f, rel, rv.Bytes())
+				return w.value(f, rel, rv.Bytes())
 			}
 		case reflect.Pointer:
 			if !rv.IsNil() {
-				return w.leaf(f, rel, rv.Elem().Interface())
+				return w.value(f, rel, rv.Elem().Interface())
 			}
 		}
-		return valueErr("%s: can't write a %T", rel, val)
+		return nil, valueErr("%s: can't write a %T", rel, val)
 	}
 	if num && f.Kind != KindNum {
-		return valueErr("%s is a %s, not a number", rel, f.Kind)
+		return nil, valueErr("%s is a %s, not a number", rel, f.Kind)
 	}
 	var v *View
 	if f.Kind == KindPath {
@@ -714,15 +743,9 @@ func (w *Writer) leaf(f *Field, rel string, val any) error {
 		w.File.mu.Unlock()
 	}
 	if err := checkValue(f, s, v); err != nil {
-		return valueErr("%s: %v", rel, err)
+		return nil, valueErr("%s: %v", rel, err)
 	}
-	n := uint64(len(s))
-	if f.Optional || f.HasDefault {
-		n++
-	}
-	w.lens = AppendVLQ(w.lens, n)
-	w.body = appendLeaf(w.body, f, rel, s)
-	return nil
+	return s, nil
 }
 
 // checkValue checks a value against its type. A path must name something that
