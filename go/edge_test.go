@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A finished group with a damaged last line, and whole records after it: the
@@ -131,5 +132,39 @@ func TestStructEdges(t *testing.T) {
 	}
 	if _, err := w.Append("ns", map[string]any{"i": true}); err == nil {
 		t.Fatal("a bool went into a num")
+	}
+}
+
+// A first append from before 1970 keeps its time.
+func TestBefore1970(t *testing.T) {
+	name := temp(t)
+	w := create(t, name, "root r { a: list(num) }\n", 2)
+	times := []time.Time{
+		time.Date(1965, 3, 1, 12, 30, 0, 5e6, time.UTC),
+		time.Date(1965, 3, 1, 12, 30, 0, 6e6, time.UTC),
+		time.Date(1969, 12, 31, 23, 59, 59, 999e6, time.UTC),
+		time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC),
+	}
+	for i, at := range times {
+		if a, err := w.AppendAt("a", i, at); err != nil || !a.Time.Equal(at) {
+			t.Fatalf("%v was written as %v (%v)", at, a.Time, err)
+		}
+	}
+	w.Close()
+	if err := Check(name, nil); err != nil {
+		t.Fatal(err)
+	}
+	f, err := Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	for i, at := range times {
+		if v, err := f.AsOf(at); err != nil || v.Version() != uint64(i+1) || !v.Time().Equal(at) {
+			t.Errorf("as of %v: version %d at %v (%v)", at, v.Version(), v.Time(), err)
+		}
+	}
+	if v, err := f.AsOf(times[0].Add(-time.Second)); err != nil || v.Version() != 0 {
+		t.Errorf("before the first append: version %d (%v)", v.Version(), err)
 	}
 }

@@ -337,7 +337,10 @@ func (w *Writer) ready() (*state, error) {
 
 // commit writes the append in w.body and w.lens, and an index line if one is due.
 func (w *Writer) commit(st *state, list string, m uint64, op Op, t time.Time) (Append, error) {
-	ms := max(t.UnixMilli(), st.ms())
+	ms := t.UnixMilli()
+	if st.version() > 0 {
+		ms = max(ms, st.ms())
+	}
 	if y := time.UnixMilli(ms).UTC().Year(); y < 1 || y > 9999 {
 		return Append{}, valueErr("the year %d is out of range", y)
 	}
