@@ -42,6 +42,10 @@ A new format, trak 2.0. `trak convert` rewrites 1.2 files. See
 - The root holds only lists, and version 0 is the empty file.
 - `OpenWriter` creates the file if it isn't there. `Create` is gone.
 - A clock that steps back no longer makes an append fail: it gets the last event's time.
+- **A value equal to its default isn't written** in an object; it reads the same. With
+  defaults on an often-written object's fields, its appends are much smaller (DECISIONS E33).
+- **Type syntax decided:** `list` for settings and logs, `str` and `text`, `opt(T)`
+  (DECISIONS E15, E16, E32). The event line stays as it is (E34).
 - A simplification pass: duplicated code merged in the Go and JS readers, the writer and
   the viewer, with no change to the format or the Go API. Reading a long list the first time
   is about a fifth faster. See [docs/SIMPLIFY.md](docs/SIMPLIFY.md).

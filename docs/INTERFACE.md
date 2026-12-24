@@ -1,14 +1,14 @@
 # trak: the interface
 
-What Bittle codes against. The type syntax comes first because Joel reviews it.
+What Bittle codes against.
 
-## 1. Type syntax — FOR REVIEW
+## 1. Type syntax
 
 The schema is a tree. Braces hold fields. Everything else is a word, or a word with its arguments in parentheses. There is nothing else to learn.
 
 | Type | Means |
 |---|---|
-| `str` | One line of text |
+| `str` | Short text, written on its name's line |
 | `text` | Long text, written as a block |
 | `num` | A number |
 | `bool` | `true` or `false` |
@@ -74,11 +74,9 @@ default = string | number | name
 
 `#` starts a comment, and a comment beside a field or a type describes it in every UI. A list can't hold a list directly, or an `opt`. The root holds only lists, or objects of lists: everything in it changes over time.
 
-Questions for Joel:
+**Decided** on 2026-12-24 (docs/DECISIONS.md): `list` is the one word for settings and logs (E15); `str` and `text` stay two words, since they look different in the file (E16); `opt(T)`, not `T?` (E32).
 
-1. `list(str)` for a setting: right, or would another word (`hist`, `track`) read better for both uses?
-2. `text` and `str`: two words, or one?
-3. `opt(T)`, or keep the shorter `T?`? The parentheses are for consistency.
+**A value equal to its default isn't written** (E33). In an object, a field left out and a field given its default read the same, so the writer leaves it out. To make an often-repeated object small, give its fields defaults: `busy: bool = false`, `state: enum(idle, running) = idle`, `retries: num = 0`.
 
 ## 2. Go API
 

@@ -10,7 +10,7 @@ trak on branch `plateau-1`, updated 2026-12-24. `main` is trak 1.2; this branch 
 |---|---|
 | 1. Lists with removal | `Remove`, and `Restore`. The past keeps the item. |
 | 2. One annotation for history | `list(T)`, for settings and logs alike |
-| 3. Type syntax | `list(T)`, `opt(T)`, `enum(a, b)`. **Waiting for Joel's review:** [INTERFACE.md](INTERFACE.md) §1 |
+| 3. Type syntax | `list(T)`, `opt(T)`, `enum(a, b)`, `bool`. Decided 2026-12-24 (DECISIONS E15, E16, E32) |
 | 4. Less metadata | An event's line is about 70 bytes, from 180 to 510 |
 | 5. Fast reading | Any row and any moment through the index; the tail through `Subscribe` |
 | 6. Defaults in the schema | `= value` |
@@ -22,7 +22,7 @@ trak on branch `plateau-1`, updated 2026-12-24. `main` is trak 1.2; this branch 
 
 Also done because Bittle needs it: reading from many goroutines while one writes, opening or creating with one call, several writes at once (`Bulk`), a clock that may step back, and refusing to cut a damaged file.
 
-Bittle's `docs/NEEDS.md` says nothing blocks it, and lists five wishes. Four are done, on 2026-12-24:
+Bittle's `docs/NEEDS.md` says nothing blocks it, and lists five wishes. All five are done, on 2026-12-24:
 
 | Wish | Now |
 |---|---|
@@ -30,7 +30,7 @@ Bittle's `docs/NEEDS.md` says nothing blocks it, and lists five wishes. Four are
 | A yes/no type | `bool`, `true` or `false`. The writer takes a Go `bool`; `Leaf.Bool` reads one. |
 | Item to struct | `Object.Decode` fills a struct with one read of the item's append. `Append` takes a struct. |
 | A list of objects in fewer calls | `trak.Items[T](list, lo, hi)`, with the path and the append (version, time) on tags |
-| Smaller events | **Not done.** It changes the format; [EVENT_SIZE.md](EVENT_SIZE.md) is the proposal, waiting for Joel. |
+| Smaller events | Done without a format change: an index line every 4000 appends (E31) and defaults left out (E33), 31% smaller on Bittle's shape. The shorter event line is not done, and why (E34). |
 
 `Latest()` takes 0.1 to 0.5 µs. Sophie asks nothing of trak. Bittle still pins the build of 2026-12-20, so it has none of the above until it moves to a newer one.
 

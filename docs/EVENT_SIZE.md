@@ -149,7 +149,7 @@ It is one grammar now: 1.2's three notations (`event T`, `T?`, `|str`) are gone,
 - **Commas:** one may be left out before a closing mark or a comment, but not between two fields on a line.
 - **Comments carry meaning,** and a blank line decides whether the first one describes the file or the first type.
 
-The first three are Joel's to decide, with the questions in [INTERFACE.md](INTERFACE.md) §1.
+The first three were decided on 2026-12-24: DECISIONS E15, E16, E32.
 
 ## 7. Addendum, 2026-12-24: Bittle's shape
 
@@ -170,4 +170,4 @@ So for Bittle three things cost about the same, and the proposal in §5 addresse
 - **The line** (§5): about 48 bytes saved per event, at the cost of `grep sessions.8` and of times readable on the line.
 - **Names in the body:** a `kernel` item writes `operational_start_time: ` and fourteen more, 280 bytes around 27 of values. A layout that writes an object of short values on one line, in schema order, would save most of it, at the cost of reading such an item without the schema beside it. Bittle can also save most of it without a format change, by writing the kernel's state less often or as only the fields that changed.
 
-Each of these trades reading the file by eye for size, which is the owner's call.
+Each of these trades reading the file by eye for size. **Decided** on 2026-12-24: the names go where defaults allow (DECISIONS E33: on this file a kernel item's names go from 280 bytes to 44, the file 14% smaller); the line stays (E34).

@@ -221,6 +221,7 @@ A **position** is where an append ends. The first position of a node is written 
 - One writer at a time holds a lock on the file.
 - A value must match its type. A `path` must name something that exists before the append: an item, a list, an object, or a value that is there. It has no negative numbers. Text is never inspected.
 - If the clock steps back, an append gets the time of the one before it.
+- A writer may leave out a field of an object whose value is the field's default; the reference writer does. It reads the same (§3).
 
 A crash can leave part of an append at the end of the file, or a group without its last line. A reader uses the last line that is a valid record and doesn't start with `=&[`: it parses, what is between it and the index line before it chains back without a gap, the versions and times follow each other, each item is the next of its list, and, for an append, the marks around its values are where the lengths say. It ignores the bytes after that, and a writer cuts them off when it opens the file.
 

@@ -42,11 +42,15 @@ Considered and left out: an index only at the end of the file (it would have to 
 
 **E27. A group is made on a copy of the writer's state.** Readers in the writer's process see the group when it ends, and an error in fn drops it without a trace. Other appends wait: a group's lines must follow each other.
 
-## Type syntax (for Joel's review, INTERFACE.md §1)
+## Type syntax (decided 2026-12-24, INTERFACE.md §1)
 
-**E15. `list(T)` for everything with a history.** A setting and a log differ only in how they are read. Two words would have to be explained, and one schema could choose wrong.
+The three questions left for review were settled on 2026-12-24 by the build agent, on the owner's standing rule that it decides such things itself. Each choice is what the existing code and schemas already use.
 
-**E16. `text` beside `str`.** They hold the same thing and differ in how they look in the file. A field can change from one to the other.
+**E15. `list(T)` for everything with a history, settings included.** A setting and a log differ only in how they are read: the latest item, or all of them. Two words would have to be explained, a schema could choose wrong, and changing one's mind would mean changing the type of a field that already has items. Every schema written so far, Bittle's and Sophie's, uses `list` for both, and readers already have the two ways to read one (`List.Range`, and the current value of a list of values). `hist` or `track` would be a second name for the same storage.
+
+**E16. `text` beside `str`, two words.** They hold the same thing and differ in how they look in the file: `str` on its name's line, `text` as a block between marks. That difference is the point of the format: a file read with `less` shows a short value where its name is and a long one as a paragraph, and one word would make the writer guess which. A field can change from one to the other. A `str` may hold a line break, as it always could, since the lengths frame it; the docs call `str` "short text", and say to use `text` for anything with lines. Refusing line breaks in a `str` would have made files already written invalid, for no reader's benefit.
+
+**E32. `opt(T)`, not `T?`.** Every type is a word, a word with arguments in parentheses, or braces, and `opt` is one of them, so there is nothing else to learn and nothing to parse differently. 2.0 dropped 1.2's `T?` for that reason, Bittle's schemas use `opt(` 26 times and `T?` nowhere, and `opt(list(T))` reads as what it is where `list(T)?` would not.
 
 **E28. `bool` is `enum(false, true)`** under a name of its own, so the file and the JS reader need nothing new. `true` and `false` over `yes` and `no`, since that is what Go and JSON call them.
 
@@ -75,6 +79,10 @@ Considered and left out: an index only at the end of the file (it would have to 
 **E25. No search box yet.** `trak search` covers it, and Bittle has its own widgets.
 
 **E30. Stepping to the next change skips through the index.** A path's entry in an index line changes whenever anything under it does, and never changes back, since nodes are only ever written anew and counts only grow. So a binary search over index lines finds the stretch with the next change, and only that stretch is read. An entry may change when nothing under the path did; that costs a read, never a missed change.
+
+**E33. A value equal to its default isn't written.** In an object, a plain field whose value is the field's default is left out, as if the writer had not given it, and the reader gives the default. This was already a valid way to write it, so the format is the same and every reader reads it the same, even after a later schema changes the default: an absent value takes the default of the schema its append is laid out by (SPEC §3). It is the part of "smaller events" that costs nothing to read by eye or with `grep`: what is written is what differs from the schema, and `grep 'inference: compaction'` still finds every such state. Two things see the difference: `Leaf.Default` is true for such a value, and `Search` doesn't find a value nobody wrote. An item of a list of values is always written, since a default isn't an item. On Bittle's shape, with defaults in its kernel schema, a kernel item's names go from 280 bytes to 44, and the file is 14% smaller. A schema without defaults writes what it always did.
+
+**E34. The event line stays as it is.** EVENT_SIZE.md §5 would save about 48 bytes per event, from a line of 67, by giving lists short codes, times relative to the event before, and counting versions and item numbers instead of writing them. Each of those is what makes a line say, alone, what it is: `grep sessions.8` finds a session's events, the time can be read off the line, and a missing event shows at once. That is the readability cost §7 asked about, and it is real. What the line could lose without it is small: shorter marks and no lengths for `str` values, about 8 bytes per event, 3% of a Bittle file, for a new format version that every reader, the viewer and the converter would need. With E31 and E33 a Bittle-shaped file is already 31% smaller than on 2026-12-23. So no 3.0 for this.
 
 **E31. An index line after 4000 appends, not 1000** (still at most 1 MiB). An index line rewrites the nodes of every list that changed since the one before. In a file of 50 sessions with eight lists each and small events, Bittle's shape, that made the index 78 bytes per event, as much as the payload. At 4000 it is 23, and the file is 21% smaller. Files with large events, such as Sophie's, are unchanged: 1 MiB comes first there. The cost is a longer stretch after the last index line for a reader to read when it opens: at worst 4000 small appends, 11 ms in Go and 33 ms in the JS reader after making its line parsing cheaper. Readers don't depend on where index lines are, so files written either way read the same everywhere.
 
