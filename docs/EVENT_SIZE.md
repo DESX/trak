@@ -150,3 +150,24 @@ It is one grammar now: 1.2's three notations (`event T`, `T?`, `|str`) are gone,
 - **Comments carry meaning,** and a blank line decides whether the first one describes the file or the first type.
 
 The first three are Joel's to decide, with the questions in [INTERFACE.md](INTERFACE.md) §1.
+
+## 7. Addendum, 2026-12-24: Bittle's shape
+
+The numbers above are for Sophie logs, whose events carry about 1.1 KB each. Bittle writes many more small ones. Measured on a generated file with Bittle's own schema (`kernel/store.go`): 50 interleaved sessions, one of 10,000 turns, 300,000 events, small texts.
+
+| Bytes per event | Line | Names in the body | Index | Payload |
+|---|---:|---:|---:|---:|
+| All events | 67 | 64 | 78 | 79 |
+| `kernel` items (the kernel's state, 15 fields) | 75 | 280 | | 27 |
+| `events` items | 65 | 13 | | 14 |
+
+So for Bittle three things cost about the same, and the proposal in §5 addresses only one of them.
+
+**Done without changing the format:** the writer now adds an index line after 4000 appends instead of 1000 (DECISIONS E31). The index here went from 78 to 23 bytes per event, and the file shrank by 21%. Sophie-shaped files come out byte for byte the same.
+
+**Still open, all format changes:**
+
+- **The line** (§5): about 48 bytes saved per event, at the cost of `grep sessions.8` and of times readable on the line.
+- **Names in the body:** a `kernel` item writes `operational_start_time: ` and fourteen more, 280 bytes around 27 of values. A layout that writes an object of short values on one line, in schema order, would save most of it, at the cost of reading such an item without the schema beside it. Bittle can also save most of it without a format change, by writing the kernel's state less often or as only the fields that changed.
+
+Each of these trades reading the file by eye for size, which is the owner's call.
