@@ -38,11 +38,17 @@ Considered and left out: an index only at the end of the file (it would have to 
 
 **E14. No reserved extension fields.** 1.2 had a count of extra numbers in each footer, always 0. A change that needs room can change the minor version.
 
+**E26. A group is marked on its lines, not by a record of its own.** `Together` writes `=&[` instead of `==[` on each line of a group but the last. A reader stops before an unfinished group, as it does before a torn append, so a crash leaves all of it or none. A commit record would have cost a line per group; the mark costs nothing, since the writer turns the last line's `&` into `=` when the group ends, the same length. Each append keeps its own version, so `At`, `Record` and the index are unchanged; the versions inside a group can still be opened. Considered: one version for the whole group, which would have changed every place a version names one append.
+
+**E27. A group is made on a copy of the writer's state.** Readers in the writer's process see the group when it ends, and an error in fn drops it without a trace. Other appends wait: a group's lines must follow each other.
+
 ## Type syntax (for Joel's review, INTERFACE.md §1)
 
 **E15. `list(T)` for everything with a history.** A setting and a log differ only in how they are read. Two words would have to be explained, and one schema could choose wrong.
 
 **E16. `text` beside `str`.** They hold the same thing and differ in how they look in the file. A field can change from one to the other.
+
+**E28. `bool` is `enum(false, true)`** under a name of its own, so the file and the JS reader need nothing new. `true` and `false` over `yes` and `no`, since that is what Go and JSON call them.
 
 ## Library
 
@@ -56,7 +62,9 @@ Considered and left out: an index only at the end of the file (it would have to 
 
 **E21. A writer refuses a damaged file.** A partial append at the end is cut off. A whole record that doesn't fit is damage, and cutting there would throw away everything after it.
 
-**E22. `Bulk` writes 1 MiB at a time,** and wakes subscribers when it ends. It isn't a transaction: if fn fails, what it appended stays.
+**E22. `Bulk` writes 1 MiB at a time,** and wakes subscribers when it ends. It isn't a transaction: if fn fails, what it appended stays. For all or nothing, there is `Together` (E26).
+
+**E29. Structs are matched to fields by name in any case, or by a tag.** Lists stay out of a written struct, since their items are separate appends; read, a list of values gives its current value and any list can be a `*List`. An enum that is `""` is left out when written, so it takes its default: `""` is never a word, and the zero value of a Go string would otherwise be an error.
 
 ## Viewer
 
@@ -65,6 +73,8 @@ Considered and left out: an index only at the end of the file (it would have to 
 **E24. Tables keep removed rows,** struck out, and number rows by item. The viewer is for looking at the file, and a row's number is then its address. Trees show the state at their moment, so they leave removed items out, and say how many.
 
 **E25. No search box yet.** `trak search` covers it, and Bittle has its own widgets.
+
+**E30. Stepping to the next change skips through the index.** A path's entry in an index line changes whenever anything under it does, and never changes back, since nodes are only ever written anew and counts only grow. So a binary search over index lines finds the stretch with the next change, and only that stretch is read. An entry may change when nothing under the path did; that costs a read, never a missed change.
 
 # trak 1.2
 

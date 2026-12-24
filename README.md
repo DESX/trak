@@ -123,7 +123,7 @@ func main() {
 }
 ```
 
-There is also `Remove`, `AsOf` for a time, `Subscribe` for what changes, and `Search`. The whole API is in [docs/INTERFACE.md](docs/INTERFACE.md).
+There is also `Remove`, `AsOf` for a time, `Subscribe` for what changes, `Search`, `Together` for appends that must all be there after a crash or none, and `Decode` and `Items` to read items into Go structs. The whole API is in [docs/INTERFACE.md](docs/INTERFACE.md).
 
 ## The CLI
 
@@ -176,7 +176,9 @@ On 2026-12-19, on one Linux machine, with 2.0:
 - The viewer's test passes in headless Chromium on that file. Its slowest jumps and steps miss the test's own speed targets.
 - `trak convert` on parts of two generated 1.2 files; the result was compared with what the 1.2 library reads.
 
-Not run: Windows and macOS, the CI workflow on this branch (it runs for `main` and pull requests), other browsers, files over 2.4 GB, and the whole of a multi-gigabyte conversion. [docs/STATUS.md](docs/STATUS.md) has the numbers and the known weak spots. [bench/README.md](bench/README.md) is about 1.2.
+Since 2026-12-24 the CI workflow also runs for this branch: the Go tests on Linux, macOS and Windows, the JavaScript tests on Node 18, 20 and 22, and the viewer's test. The viewer's test also passed on a generated 400 MB file on this machine, within all its speed targets.
+
+Not run: other browsers, files over 2.4 GB, and the whole of a multi-gigabyte conversion. [docs/STATUS.md](docs/STATUS.md) has the numbers and the known weak spots. [bench/README.md](bench/README.md) is about 1.2.
 
 ## Tests
 

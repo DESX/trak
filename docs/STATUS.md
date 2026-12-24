@@ -1,6 +1,6 @@
 # Status
 
-trak on branch `plateau-1`, updated 2026-12-20. `main` is trak 1.2; this branch is 2.0, untagged. The plan is Bittle's `docs/PLAN.md`, sections 2 and 8. [ASSESSMENT.md](ASSESSMENT.md) is how trak 1.2 stood before.
+trak on branch `plateau-1`, updated 2026-12-24. `main` is trak 1.2; this branch is 2.0, untagged. The plan is Bittle's `docs/PLAN.md`, sections 2 and 8. [ASSESSMENT.md](ASSESSMENT.md) is how trak 1.2 stood before.
 
 **The format is now trak 2.0,** in the spec, the Go library, the JS reader and the viewer together. 1.2 files go through `trak convert`.
 
@@ -22,7 +22,41 @@ trak on branch `plateau-1`, updated 2026-12-20. `main` is trak 1.2; this branch 
 
 Also done because Bittle needs it: reading from many goroutines while one writes, opening or creating with one call, several writes at once (`Bulk`), a clock that may step back, and refusing to cut a damaged file.
 
-Bittle's `docs/NEEDS.md` says nothing blocks it. It lists five wishes, none done: appending several items as one, a yes/no type, filling a Go struct from an item, reading a list of objects in fewer calls, and smaller events. `Latest()` takes 0.1 to 0.5 µs. Sophie's asks nothing of trak.
+Bittle's `docs/NEEDS.md` says nothing blocks it, and lists five wishes. Four are done, on 2026-12-24:
+
+| Wish | Now |
+|---|---|
+| Append several items as one | `Writer.Together`: after a crash the file has all of the group or none of it, and readers see it all at once. Each line of a group but the last starts with `=&[` (SPEC §4, §7). |
+| A yes/no type | `bool`, `true` or `false`. The writer takes a Go `bool`; `Leaf.Bool` reads one. |
+| Item to struct | `Object.Decode` fills a struct with one read of the item's append. `Append` takes a struct. |
+| A list of objects in fewer calls | `trak.Items[T](list, lo, hi)`, with the path and the append (version, time) on tags |
+| Smaller events | **Not done.** It changes the format; [EVENT_SIZE.md](EVENT_SIZE.md) is the proposal, waiting for Joel. |
+
+`Latest()` takes 0.1 to 0.5 µs. Sophie asks nothing of trak. Bittle still pins the build of 2026-12-20, so it has none of the above until it moves to a newer one.
+
+## Run on 2026-12-24, and passed
+
+- **CI now runs for this branch.** All 13 jobs passed: Go stable and oldstable on Linux, macOS and Windows (vet, tests, `-race` except on Windows, staticcheck, 60 s of fuzzing, `check` of a 200 MB generated file), JavaScript on Node 18, 20 and 22 and on macOS and Windows, and the viewer's test in headless Chromium.
+- **Together:** crash at each point of a group, a failing `fn`, an index line due in the middle, inside a `Bulk`, and beside another writer and a reader under `-race`. Three conformance files, read by Go and JS.
+- **The viewer's test on a generated 400 MB file** (337,150 appends): all within its targets. Slowest open 101 ms, jump 57 ms, scroll 38 ms, step 24 ms. The build of 2026-12-19, on the same file: 70, 81, 37 and 29 ms.
+- **Stepping to the next change under a path**, which the viewer does in its tree view, now skips through the index. From the middle of that file, next and previous change together:
+
+| Path | Before | Now |
+|---|---|---|
+| `sessions.3` | 2,679 ms, 357 MB read | 15 ms, 2.4 MB |
+| `sessions.200.name` | 5,031 ms, 202 MB | 23 ms, 3.3 MB |
+| `defaults.effort` | 716 ms, 33 MB | 22 ms, 4.1 MB |
+| `defaults` | 316 ms, 3.7 MB | 41 ms, 3.7 MB |
+
+This was the slow first step after a long jump on the 2.4 GB file. The 400 MB file's defaults change every 800 appends or so, so the viewer's own test there shows little of it.
+
+- **Many removals in one list**, measured in Go, on a list of n items with every other one removed:
+
+| Items | Removed | One more removal | Open, then 50 rows | Again |
+|---|---|---|---|---|
+| 10,000 | 5,000 | 3 ms | 6 ms | 0.05 ms |
+| 100,000 | 50,000 | 19 ms | 61 ms | 0.3 ms |
+| 400,000 | 200,000 | 85 ms | 291 ms | 7 ms |
 
 ## Run on 2026-12-19, and passed
 
@@ -80,11 +114,11 @@ The viewer against the 1.2 viewer, on the same 900 MB of content, one after the 
 - **The viewer misses its own targets on the 2.4 GB file** (100 ms for a jump, 50 ms for a scroll or a step). Typical times are 48 to 60, 28 to 31 and 2 to 3 ms, but the slowest were 186 to 200, 77 to 91 and 292 to 426. The test was told to report the targets, not to fail on them. The machine was busy, so part of this is noise; the slower first step after a long jump is real.
 - **A search that finds nothing** reads the whole file: 2 s in memory, 9 s or more from disk.
 - **The 1.2 originals weren't converted whole.** Nothing above 2.4 GB was tried with 2.0.
-- **Windows** compiles and wasn't run.
-- **Many removals in one list.** Each reading of a list looks at all its removals. Thousands should be fine; millions would be slow. Not measured.
+- **Windows** was run only in CI, not on a Windows machine with a real file.
+- **Many removals in one list.** Each reading of a list looks at all its removals: fine for thousands, slow for hundreds of thousands (table above). Writing them gets slower too: 400,000 items and 200,000 removals took 14 s in one `Bulk`.
+- **The 2.4 GB file wasn't run again** after the step change, so its viewer numbers above are from before it.
 - **The installed Chromium is older than the one the viewer test asks for,** so the test needs `TRAK_CHROMIUM` set to it.
 - The 5 GB timings in `bench/README.md` are for 1.2. The 1.2 screenshots were removed.
-- **CI hasn't run on this branch.** The workflow runs for `main` and for pull requests.
 - **Event lines are about 71 bytes,** more than wanted. [EVENT_SIZE.md](EVENT_SIZE.md) has a proposal; nothing was changed.
 
 ## Left out, and why
