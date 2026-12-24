@@ -363,7 +363,9 @@ func (w *Writer) commit(st *state, list string, m uint64, op Op, t time.Time) (A
 	b = append(append(b, w.lens...), '\n')
 	w.buf = b
 	if err := w.write(b); err != nil {
-		if w.bulk && g == nil {
+		if g != nil {
+			g.err = err // what is held may include it, or part of it
+		} else if w.bulk {
 			w.fail(err)
 		}
 		return Append{}, err
@@ -376,6 +378,9 @@ func (w *Writer) commit(st *state, list string, m uint64, op Op, t time.Time) (A
 	}
 	if err != nil {
 		w.fail(err)
+		if g != nil {
+			g.err = err
+		}
 		return Append{}, fmt.Errorf("trak: the writer wrote a bad append: %w", err)
 	}
 	if g != nil {
@@ -471,6 +476,7 @@ type Group struct {
 	t    time.Time
 	last *record
 	done bool
+	err  error // an append that couldn't be written: the group can't be kept
 }
 
 // Together makes the appends fn makes through g as one: after a crash the file
@@ -478,7 +484,8 @@ type Group struct {
 // time. Other appends wait until it returns; fn must not append through w itself,
 // and g is for fn's goroutine only.
 // If fn returns an error, or an append fails to be written, nothing it made is
-// kept. A Together inside a Bulk is held and written with the rest.
+// kept, and Together returns the error, even if fn passes over it. An append that is
+// refused, such as a bad value, writes nothing: fn may go on after it. A Together inside a Bulk is held and written with the rest.
 func (w *Writer) Together(fn func(g *Group) error) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -506,6 +513,9 @@ func (w *Writer) Together(fn func(g *Group) error) error {
 	}()
 	err = fn(g)
 	g.done, w.group = true, nil
+	if err == nil {
+		err = g.err // fn may have passed over it
+	}
 	if err == nil && g.last != nil {
 		err = w.finish(g)
 	}
@@ -556,10 +566,18 @@ func (w *Writer) forget(size int64) {
 	}
 }
 
+// over returns why the group takes no more appends, or nil.
+func (g *Group) over() error {
+	if g.done {
+		return fmt.Errorf("trak: the group is over")
+	}
+	return g.err
+}
+
 // Append is Writer.Append inside the group.
 func (g *Group) Append(list string, value any) (Append, error) {
-	if g.done {
-		return Append{}, fmt.Errorf("trak: the group is over")
+	if err := g.over(); err != nil {
+		return Append{}, err
 	}
 	return g.w.add(g.st, list, value, g.t)
 }
@@ -571,8 +589,8 @@ func (g *Group) Remove(item string) (Append, error) { return g.mark(item, Remove
 func (g *Group) Restore(item string) (Append, error) { return g.mark(item, Restored) }
 
 func (g *Group) mark(item string, op Op) (Append, error) {
-	if g.done {
-		return Append{}, fmt.Errorf("trak: the group is over")
+	if err := g.over(); err != nil {
+		return Append{}, err
 	}
 	return g.w.markIn(g.st, item, op, g.t)
 }
