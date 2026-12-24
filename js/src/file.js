@@ -401,13 +401,13 @@ export class TrakFile {
     });
   }
 
-  /** The earliest index line at or before x that ok holds for; it holds for x. */
+  /** The earliest index line at or before x that ok holds for; it holds for x. ok may be async. */
   async firstIndex(x, ok) {
     while (x.prev) {
       let p = await this.index(x.prev);
-      if (!ok(p)) break;
+      if (!(await ok(p))) break;
       x = p;
-      while (x.jump && ok((p = await this.index(x.jump)))) x = p;
+      while (x.jump && (await ok((p = await this.index(x.jump))))) x = p;
     }
     return x;
   }
@@ -477,26 +477,15 @@ export class TrakFile {
       const a = await this.firstIndex(tree, (x) => x.version >= v - 1);
       const key = await this.indexKey(a, under);
       if ((await this.indexKey(tree, under)) === key) return tree.version + 1;
-      const b = await this.firstIndexAsync(tree, async (x) => x.version > a.version && (await this.indexKey(x, under)) !== key);
+      const b = await this.firstIndex(tree, async (x) => x.version > a.version && (await this.indexKey(x, under)) !== key);
       return b.prev ? (await this.index(b.prev)).version + 1 : 1;
     }
     if (v > tree.version) return v;
     const p = await this.firstIndex(tree, (x) => x.version >= v);
     if (p.version !== v) return v;
     const key = await this.indexKey(p, under);
-    const c = await this.firstIndexAsync(p, async (x) => (await this.indexKey(x, under)) === key);
+    const c = await this.firstIndex(p, async (x) => (await this.indexKey(x, under)) === key);
     return c.version;
-  }
-
-  /** firstIndex with a test that may wait. */
-  async firstIndexAsync(x, ok) {
-    while (x.prev) {
-      let p = await this.index(x.prev);
-      if (!(await ok(p))) break;
-      x = p;
-      while (x.jump && (await ok((p = await this.index(x.jump))))) x = p;
-    }
-    return x;
   }
 
   /**
