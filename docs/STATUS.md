@@ -18,7 +18,7 @@ trak on branch `plateau-1`, updated 2026-12-24. `main` is trak 1.2; this branch 
 | 8. One global file | It can now outlive a release: the schema can be added to |
 | 9. Text search | `File.Search`, `trak search` |
 | Known issue 1, the header | The magic line, then the schema as written. Event lines as in 4. |
-| Known issue 2, going back | An index line every 1000 events or 1 MiB: 7,900 to 14,700 bytes per thousand events, more in larger files |
+| Known issue 2, going back | An index line every 4000 events or 1 MiB (1000 before E31): 7,900 to 14,700 bytes per thousand events on Sophie logs; on Bittle's shape 23 bytes per event, from 78 |
 
 Also done because Bittle needs it: reading from many goroutines while one writes, opening or creating with one call, several writes at once (`Bulk`), a clock that may step back, and refusing to cut a damaged file.
 
