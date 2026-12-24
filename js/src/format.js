@@ -27,6 +27,17 @@ export function splitItem(path) {
  * is "added", "removed" or "restored", and more: true if another append of its group
  * follows (a line that starts =&[). The body is [start, footer).
  */
+// ascii is bytes[lo, hi) as a string if they are all ASCII, which a line's head
+// mostly is, or null. It is much cheaper than a TextDecoder for a short string.
+function ascii(bytes, lo, hi) {
+  let s = "";
+  for (let i = lo; i < hi; i++) {
+    if (bytes[i] > 127) return null;
+    s += String.fromCharCode(bytes[i]);
+  }
+  return s;
+}
+
 export function parseLine(bytes, end) {
   const footer = end - bytes.length;
   const bad = (msg) => new FormatError(msg, footer);
@@ -37,7 +48,7 @@ export function parseLine(bytes, end) {
   let i = 4;
   while (i < bytes.length && !(bytes[i] === 32 && bytes[i + 1] === 93 && bytes[i + 2] === bytes[0] && bytes[i + 3] === bytes[0])) i++;
   if (i >= bytes.length) throw bad(`the line has no ]${c}${c}`);
-  const head = dec.decode(bytes.subarray(4, i));
+  const head = ascii(bytes, 4, i) ?? dec.decode(bytes.subarray(4, i));
   const at = footer + i + 4;
   const vals = decodeVLQs(bytes, i + 4, bytes.length - 1, footer);
   const r = { kind: c === "=" ? "append" : head === "schema" ? "schema" : "index", start: footer, footer, end, vals, at };
@@ -135,9 +146,23 @@ export function checkBody(r, body) {
 
 /** Milliseconds since the epoch for a trak timestamp, or null. */
 export function parseStamp(s) {
-  const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})\.(\d{3})Z$/.exec(s);
+  const m = /^(\d{8})T(\d{2})(\d{2})(\d{2})\.(\d{3})Z$/.exec(s);
   if (!m) return null;
-  const t = Date.parse(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}.${m[7]}Z`);
-  // The round trip rejects days a month doesn't have.
-  return Number.isNaN(t) || new Date(t).toISOString().replace(/[-:]/g, "") !== s ? null : t;
+  const day = dayStart(m[1]);
+  const [h, mi, sec, ms] = [m[2], m[3], m[4], m[5]].map(Number);
+  if (day === null || h > 23 || mi > 59 || sec > 59) return null;
+  return day + ((h * 60 + mi) * 60 + sec) * 1000 + ms;
+}
+
+// The start of a day, YYYYMMDD, or null for a day its month doesn't have.
+// Lines in a row mostly share their day, so the last one is kept.
+let lastDay = "", lastStart = null;
+function dayStart(d) {
+  if (d !== lastDay) {
+    const t = Date.parse(`${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}T00:00:00Z`);
+    // The round trip rejects days a month doesn't have.
+    lastStart = Number.isNaN(t) || new Date(t).toISOString().slice(0, 10).replace(/-/g, "") !== d ? null : t;
+    lastDay = d;
+  }
+  return lastStart;
 }
