@@ -173,7 +173,7 @@ func (f *File) checkIndex(r *record) error {
 	if !bytes.Equal(got, want) {
 		return formatErr(r.Start, "the index line isn't what the appends before it give")
 	}
-	x, err := parseIndex(r, firstRecord)
+	x, err := parseIndex(r, firstRecord, false)
 	if err != nil {
 		return err
 	}

@@ -86,6 +86,14 @@ The three questions left for review were settled on 2026-12-24 by the build agen
 
 **E35. `List.After(version)` is added.** A host that starts again wants what came after a point: the messages, notes and ends since its last prompt. Without it the only way was to read every item and compare versions, which is how Bittle's host did it; on 50 sessions and 108,000 turns that start-up read 756,000 items in 5.7 s. Items lie in file order and the index holds where each ends, so a binary search over the index answers it, as `countBefore` already did inside. It is one method on List, returning a row for `Range` and `Items`, so it adds no new way of reading.
 
+**E36. A long-running process holds about 100 MB, not gigabytes.** A writer making 3 million appends across 2,000 lists, with a reader following it, grew to 1.3 GB. The cache of index lines was bounded by count, 256 lines in each of two generations, and a parsed line took five times its size: with 400 KB lines that is a gigabyte. Every cache fills to its bound in a process that runs for weeks, so the bound has to be small in bytes. Three changes, no change to the file:
+
+- Cached index lines keep their letters and where each node starts, about their size in the file, and are bounded at 32 MB of them. A line is still checked whole when it is read; a node is read from the letters when asked for, and the 16,384 most recent nodes are kept decoded.
+- Walking over index lines to find a version or a time reads only their headers, kept in a cache of their own.
+- The newest index line, which every lookup starts from, is kept apart from the cache.
+
+The same run now stays at about 80 MB. Reads at Bittle's scale take the same time. A writer touching 2,000 lists between two index lines is about 20% slower, and one shaped like Bittle's is as fast and peaks 35% lower.
+
 **E31. An index line after 4000 appends, not 1000** (still at most 1 MiB). An index line rewrites the nodes of every list that changed since the one before. In a file of 50 sessions with eight lists each and small events, Bittle's shape, that made the index 78 bytes per event, as much as the payload. At 4000 it is 23, and the file is 21% smaller. Files with large events, such as Sophie's, are unchanged: 1 MiB comes first there. The cost is a longer stretch after the last index line for a reader to read when it opens: at worst 4000 small appends, 11 ms in Go and 33 ms in the JS reader after making its line parsing cheaper. Readers don't depend on where index lines are, so files written either way read the same everywhere.
 
 # trak 1.2

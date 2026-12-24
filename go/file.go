@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -31,10 +32,16 @@ type File struct {
 
 	refreshing sync.Mutex
 
+	// newest is the last index line read or written. Lookups go to it all the
+	// time, since it holds the root, so it stays out of the cache.
+	newest atomic.Pointer[index]
+
 	cacheMu  sync.Mutex
-	records  cache[*record]
-	indexes  cache[*index]
-	segments cache[[]Append]
+	records  cache[int64, *record]
+	indexes  cache[int64, *index]
+	heads    cache[int64, *index] // index lines without their nodes, for walking over them
+	nodes    cache[nref, *inode]  // nodes read from cached lines, which keep only their letters
+	segments cache[int64, []Append]
 }
 
 // schemaAt is a schema and the record that holds it.
@@ -129,7 +136,13 @@ func Open(name string) (*File, error) {
 
 func newFile(r io.ReaderAt) *File {
 	return &File{r: r, wake: make(chan struct{}),
-		records: newCache[*record](1 << 14), indexes: newCache[*index](256), segments: newCache[[]Append](64)}
+		records: newCache[int64, *record](1<<14, nil),
+		// A parsed index line takes about five times its length in memory, and
+		// in a file of many lists a line can be hundreds of KB.
+		indexes:  newCache[int64](32<<20, func(x *index) int { return int(x.End - x.Start) }),
+		heads:    newCache[int64, *index](1<<14, nil),
+		nodes:    newCache[nref, *inode](1<<14, nil),
+		segments: newCache[int64](1<<16, func(run []Append) int { return len(run) })}
 }
 
 // NewFile reads a trak file of the given size from r.
@@ -323,6 +336,9 @@ func (f *File) record(end int64) (*record, error) {
 }
 
 func (f *File) index(end int64) (*index, error) {
+	if x := f.newest.Load(); x != nil && x.End == end {
+		return x, nil
+	}
 	if x, ok := lookup(f, &f.indexes, end); ok {
 		return x, nil
 	}
@@ -333,11 +349,39 @@ func (f *File) index(end int64) (*index, error) {
 	if r.kind != recIndex {
 		return nil, formatErr(end, "no index line ends here")
 	}
-	x, err := parseIndex(r, firstRecord)
+	x, err := parseIndex(r, firstRecord, false)
 	if err != nil {
 		return nil, err
 	}
 	keep(f, &f.indexes, end, x)
+	return x, nil
+}
+
+// head returns the index line ending at end with no more than its header:
+// version, time and links, which is all a walk over the lines looks at. Its
+// nodes are nil unless the whole line was at hand.
+func (f *File) head(end int64) (*index, error) {
+	if x := f.newest.Load(); x != nil && x.End == end {
+		return x, nil
+	}
+	if x, ok := lookup(f, &f.indexes, end); ok {
+		return x, nil
+	}
+	if x, ok := lookup(f, &f.heads, end); ok {
+		return x, nil
+	}
+	r, err := f.lineAt(end, 16<<10)
+	if err != nil {
+		return nil, err
+	}
+	if r.kind != recIndex {
+		return nil, formatErr(end, "no index line ends here")
+	}
+	x, err := parseIndex(r, firstRecord, true)
+	if err != nil {
+		return nil, err
+	}
+	keep(f, &f.heads, end, x)
 	return x, nil
 }
 
@@ -495,7 +539,7 @@ func (f *File) moveTo(end, lo int64, data []byte) (err error) {
 			return err
 		}
 		if r.kind == recIndex {
-			if tree, err = parseIndex(r, firstRecord); err != nil {
+			if tree, err = parseIndex(r, firstRecord, false); err != nil {
 				return err
 			}
 			break
@@ -518,7 +562,7 @@ func (f *File) moveTo(end, lo int64, data []byte) (err error) {
 		if err := f.loadSchemas(tree.schema); err != nil {
 			return err
 		}
-		keep(f, &f.indexes, tree.End, tree)
+		f.newest.Store(tree)
 		st = newState(tree, tree.End)
 	case f.st == nil:
 		if recs[len(recs)-1].kind != recSchema {
@@ -773,7 +817,7 @@ func (f *File) segment(x *index) ([]Append, error) {
 // x, and for every line after one it holds for. An error from ok stops the walk.
 func (f *File) firstIndex(x *index, ok func(*index) (bool, error)) (*index, error) {
 	for x.prev != 0 {
-		p, err := f.index(x.prev)
+		p, err := f.head(x.prev)
 		if err != nil {
 			return nil, err
 		}
@@ -786,7 +830,7 @@ func (f *File) firstIndex(x *index, ok func(*index) (bool, error)) (*index, erro
 		}
 		x = p
 		for x.jump != 0 {
-			if p, err = f.index(x.jump); err != nil {
+			if p, err = f.head(x.jump); err != nil {
 				return nil, err
 			}
 			holds, err := ok(p)
@@ -869,15 +913,20 @@ func (f *File) versionAsOf(t time.Time) (uint64, error) {
 	return run[0].Version + uint64(lo) - 1, nil
 }
 
-// cache keeps recently used values, in two generations.
-type cache[V any] struct {
+// cache keeps recently used values, in two generations. A generation holds up
+// to max entries, or with weigh, up to max in weight.
+type cache[K comparable, V any] struct {
 	max      int
-	cur, old map[int64]V
+	weigh    func(V) int
+	used     int
+	cur, old map[K]V
 }
 
-func newCache[V any](max int) cache[V] { return cache[V]{max: max, cur: map[int64]V{}} }
+func newCache[K comparable, V any](max int, weigh func(V) int) cache[K, V] {
+	return cache[K, V]{max: max, weigh: weigh, cur: map[K]V{}}
+}
 
-func lookup[V any](f *File, c *cache[V], key int64) (V, bool) {
+func lookup[K comparable, V any](f *File, c *cache[K, V], key K) (V, bool) {
 	f.cacheMu.Lock()
 	defer f.cacheMu.Unlock()
 	v, ok := c.cur[key]
@@ -889,16 +938,21 @@ func lookup[V any](f *File, c *cache[V], key int64) (V, bool) {
 	return v, ok
 }
 
-func keep[V any](f *File, c *cache[V], key int64, v V) {
+func keep[K comparable, V any](f *File, c *cache[K, V], key K, v V) {
 	f.cacheMu.Lock()
 	defer f.cacheMu.Unlock()
 	c.put(key, v)
 }
 
-func (c *cache[V]) put(key int64, v V) {
-	if len(c.cur) >= c.max {
-		c.old, c.cur = c.cur, make(map[int64]V, c.max/4)
+func (c *cache[K, V]) put(key K, v V) {
+	w := 1
+	if c.weigh != nil {
+		w = c.weigh(v)
 	}
+	if c.used+w > c.max && len(c.cur) > 0 {
+		c.old, c.cur, c.used = c.cur, make(map[K]V, len(c.cur)), 0
+	}
+	c.used += w
 	c.cur[key] = v
 }
 

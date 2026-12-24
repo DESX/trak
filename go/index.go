@@ -1,6 +1,7 @@
 package trak
 
 import (
+	"bytes"
 	"sort"
 )
 
@@ -67,17 +68,21 @@ type mark struct {
 	end int64
 }
 
-// index is one parsed index line.
+// index is one index line, checked whole when it was read. Only its header is
+// kept parsed; a node is read from the line's letters when it is asked for, so
+// a cached line takes about the room it takes in the file.
 type index struct {
 	record
-	k      uint64
-	prev   int64 // ends of other lines, 0 for none
-	jump   int64
-	schema int64
-	nodes  []inode // node i is nodes[i-1]; the last is the root
+	k       uint64
+	prev    int64 // ends of other lines, 0 for none
+	jump    int64
+	schema  int64
+	floor   int64
+	letters []byte   // the line's VLQs, from the header on
+	starts  []uint32 // where in letters node i starts, at starts[i-1]; the last is the root
 }
 
-func (x *index) root() nref { return nref{x.End, uint32(len(x.nodes))} }
+func (x *index) root() nref { return nref{x.End, uint32(len(x.starts))} }
 
 // levels is how many nodes deep a list of c > 1 items is.
 func levels(c uint64) int {
@@ -88,160 +93,213 @@ func levels(c uint64) int {
 	return h
 }
 
-// parseIndex parses the nodes of an index line.
-func parseIndex(r *record, floor int64) (*index, error) {
-	x := &index{record: *r}
-	pos := 0
-	var err error
-	bad := func(format string, args ...any) {
-		if err == nil {
-			err = formatErr(r.off, "index: "+format, args...)
-		}
+// parseIndex reads an index line's header and checks every node; with
+// headOnly, only the header. r.letters holds the line's VLQs.
+func parseIndex(r *record, floor int64, headOnly bool) (*index, error) {
+	x := &index{record: *r, floor: floor}
+	x.vals, x.record.letters = nil, nil // the letters are in the buffer they were read into
+	d := nodeReader{x: x, b: r.letters}
+	x.k = d.next()
+	x.prev, x.jump, x.schema = d.back(d.next()), d.back(d.next()), d.back(d.next())
+	if d.err == nil && (x.k == 0 || x.schema == 0 || (x.prev == 0) != (x.k == 1) || (x.jump == 0) != (Jump(x.k) == 0)) {
+		d.bad("bad header")
 	}
-	next := func() uint64 {
-		if pos >= len(r.vals) {
-			bad("the line ends early")
-			return 0
-		}
-		pos++
-		return r.vals[pos-1]
+	if headOnly || d.err != nil {
+		x.letters = nil
+		return x, d.err
 	}
-	back := func(d uint64) int64 { // the end of a line d-1 bytes before this one
-		if d == 0 {
-			return 0
-		}
-		if d-1 > uint64(r.Start-floor) {
-			bad("a reference reaches before the first record")
-			return 0
-		}
-		return r.Start - int64(d-1)
+	var last nodeKind
+	for d.err == nil && d.pos < len(d.b) {
+		x.starts = append(x.starts, uint32(d.pos))
+		d.nodes = len(x.starts) - 1
+		last = d.node().kind
 	}
-	ptr := func() nref {
-		i := next()
-		if i == 0 {
-			return nref{}
-		}
-		d := next()
-		if i > 1<<30 || d == 0 && i > uint64(len(x.nodes)) {
-			bad("a pointer to node %d", i)
-			return nref{}
-		}
-		if d == 0 {
-			return nref{r.End, uint32(i)}
-		}
-		return nref{back(d), uint32(i)}
+	if d.err == nil && len(x.starts) == 0 {
+		d.bad("no nodes")
+	} else if d.err == nil && last != nodeObject {
+		d.bad("the last node must be the root")
 	}
-	// place reads a position: the first of a run counts back from this line,
-	// the others forward from the one before.
-	place := func(before int64) int64 {
-		d := next()
-		if before == 0 {
-			if d > uint64(r.Start-floor) {
-				bad("a position before the first record")
-				return 0
-			}
-			return r.Start - int64(d)
-		}
-		if d > uint64(r.Start-before) {
-			bad("a position after the line")
-			return before
-		}
-		return before + int64(d)
+	if d.err != nil {
+		return nil, d.err
 	}
-	count := func(max uint64) int {
-		n := next()
-		if n == 0 || n > max {
-			bad("a node of %d entries", n)
-			return 0
-		}
-		return int(n)
-	}
-	x.k = next()
-	x.prev, x.jump, x.schema = back(next()), back(next()), back(next())
-	if x.k == 0 || x.schema == 0 || (x.prev == 0) != (x.k == 1) || (x.jump == 0) != (Jump(x.k) == 0) {
-		bad("bad header")
-	}
-	for err == nil && pos < len(r.vals) {
-		n := inode{kind: nodeKind(min(next(), 99))}
-		switch n.kind {
-		case nodeObject:
-			slot := -1
-			c := count(1 << 20)
-			n.slots = make([]slotEnt, 0, min(c, 64))
-			for ; c > 0 && err == nil; c-- {
-				slot += int(min(next(), 1<<20)) + 1
-				e := slotEnt{slot: slot}
-				cc := next()
-				e.count = cc / 2
-				if e.count == 0 {
-					bad("an empty list")
-				}
-				if cc%2 == 1 {
-					e.marks = ptr()
-				}
-				if e.count == 1 {
-					e.one = itemEnt{end: place(0), node: ptr()}
-				} else if e.root = ptr(); e.root.none() {
-					bad("a list without a node")
-				}
-				n.slots = append(n.slots, e)
-			}
-		case nodePage:
-			var p int64
-			c := count(fanout)
-			n.items = make([]itemEnt, 0, c)
-			for ; c > 0 && err == nil; c-- {
-				p = place(p)
-				n.items = append(n.items, itemEnt{end: p, node: ptr()})
-			}
-		case nodeBranch:
-			var p int64
-			c := count(fanout)
-			n.kids = make([]kidEnt, 0, c)
-			for ; c > 0 && err == nil; c-- {
-				p = place(p)
-				k := kidEnt{first: p, node: ptr()}
-				if k.node.none() {
-					bad("a branch without a child")
-				}
-				n.kids = append(n.kids, k)
-			}
-		case nodeMarks:
-			n.prev = ptr()
-			var p int64
-			for c := count(1 << 30); c > 0 && err == nil; c-- {
-				m := next()
-				p = place(p)
-				n.marks = append(n.marks, mark{m, p})
-			}
-		default:
-			bad("unknown node")
-		}
-		x.nodes = append(x.nodes, n)
-	}
-	if len(x.nodes) == 0 {
-		bad("no nodes")
-	} else if x.nodes[len(x.nodes)-1].kind != nodeObject {
-		bad("the last node must be the root")
-	}
-	if err != nil {
-		return nil, err
-	}
-	x.vals = nil
+	x.letters = bytes.Clone(r.letters)
 	return x, nil
+}
+
+// node reads node i, from 1.
+func (x *index) node(i uint32) (inode, error) {
+	d := nodeReader{x: x, b: x.letters, pos: int(x.starts[i-1]), nodes: int(i) - 1}
+	n := d.node()
+	return n, d.err
+}
+
+// nodeReader reads VLQs from an index line's letters, and nodes from them.
+type nodeReader struct {
+	x     *index
+	b     []byte
+	pos   int
+	nodes int // how many nodes come before the one being read
+	err   error
+}
+
+func (d *nodeReader) bad(format string, args ...any) {
+	if d.err == nil {
+		d.err = formatErr(d.x.off+int64(d.pos), "index: "+format, args...)
+	}
+}
+
+// next reads one VLQ. The letters were checked as VLQs when the line was read.
+func (d *nodeReader) next() uint64 {
+	var v uint64
+	for d.pos < len(d.b) {
+		c := d.b[d.pos]
+		d.pos++
+		if c <= 'Z' {
+			return v*26 + uint64(c-'A')
+		}
+		v = v*26 + uint64(c-'a')
+	}
+	d.bad("the line ends early")
+	return 0
+}
+
+// back is the end of a line d-1 bytes before this one.
+func (d *nodeReader) back(n uint64) int64 {
+	if n == 0 {
+		return 0
+	}
+	if n-1 > uint64(d.x.Start-d.x.floor) {
+		d.bad("a reference reaches before the first record")
+		return 0
+	}
+	return d.x.Start - int64(n-1)
+}
+
+func (d *nodeReader) ptr() nref {
+	i := d.next()
+	if i == 0 {
+		return nref{}
+	}
+	n := d.next()
+	if i > 1<<30 || n == 0 && i > uint64(d.nodes) {
+		d.bad("a pointer to node %d", i)
+		return nref{}
+	}
+	if n == 0 {
+		return nref{d.x.End, uint32(i)}
+	}
+	return nref{d.back(n), uint32(i)}
+}
+
+// place reads a position: the first of a run counts back from this line, the
+// others forward from the one before.
+func (d *nodeReader) place(before int64) int64 {
+	n := d.next()
+	if before == 0 {
+		if n > uint64(d.x.Start-d.x.floor) {
+			d.bad("a position before the first record")
+			return 0
+		}
+		return d.x.Start - int64(n)
+	}
+	if n > uint64(d.x.Start-before) {
+		d.bad("a position after the line")
+		return before
+	}
+	return before + int64(n)
+}
+
+func (d *nodeReader) count(max uint64) int {
+	n := d.next()
+	if n == 0 || n > max {
+		d.bad("a node of %d entries", n)
+		return 0
+	}
+	return int(n)
+}
+
+// node reads the node at pos.
+func (d *nodeReader) node() inode {
+	n := inode{kind: nodeKind(min(d.next(), 99))}
+	switch n.kind {
+	case nodeObject:
+		slot := -1
+		c := d.count(1 << 20)
+		n.slots = make([]slotEnt, 0, min(c, 64))
+		for ; c > 0 && d.err == nil; c-- {
+			slot += int(min(d.next(), 1<<20)) + 1
+			e := slotEnt{slot: slot}
+			cc := d.next()
+			e.count = cc / 2
+			if e.count == 0 {
+				d.bad("an empty list")
+			}
+			if cc%2 == 1 {
+				e.marks = d.ptr()
+			}
+			if e.count == 1 {
+				e.one = itemEnt{end: d.place(0), node: d.ptr()}
+			} else if e.root = d.ptr(); e.root.none() {
+				d.bad("a list without a node")
+			}
+			n.slots = append(n.slots, e)
+		}
+	case nodePage:
+		var p int64
+		c := d.count(fanout)
+		n.items = make([]itemEnt, 0, c)
+		for ; c > 0 && d.err == nil; c-- {
+			p = d.place(p)
+			n.items = append(n.items, itemEnt{end: p, node: d.ptr()})
+		}
+	case nodeBranch:
+		var p int64
+		c := d.count(fanout)
+		n.kids = make([]kidEnt, 0, c)
+		for ; c > 0 && d.err == nil; c-- {
+			p = d.place(p)
+			k := kidEnt{first: p, node: d.ptr()}
+			if k.node.none() {
+				d.bad("a branch without a child")
+			}
+			n.kids = append(n.kids, k)
+		}
+	case nodeMarks:
+		n.prev = d.ptr()
+		var p int64
+		for c := d.count(1 << 30); c > 0 && d.err == nil; c-- {
+			m := d.next()
+			p = d.place(p)
+			n.marks = append(n.marks, mark{m, p})
+		}
+	default:
+		d.bad("unknown node")
+	}
+	return n
 }
 
 // Reading the index.
 
 func (f *File) inode(r nref, kind nodeKind) (*inode, error) {
+	if n, ok := lookup(f, &f.nodes, r); ok && n.kind == kind {
+		return n, nil
+	}
 	x, err := f.index(r.end)
 	if err != nil {
 		return nil, err
 	}
-	if r.i == 0 || int(r.i) > len(x.nodes) || x.nodes[r.i-1].kind != kind {
+	if r.i == 0 || int(r.i) > len(x.starts) {
 		return nil, formatErr(x.Start, "index: a pointer to the wrong node %d", r.i)
 	}
-	return &x.nodes[r.i-1], nil
+	n, err := x.node(r.i)
+	if err != nil {
+		return nil, err
+	}
+	if n.kind != kind {
+		return nil, formatErr(x.Start, "index: a pointer to the wrong node %d", r.i)
+	}
+	keep(f, &f.nodes, r, &n)
+	return &n, nil
 }
 
 // slotAt returns an object node's entry for a list, with count 0 if it has none.

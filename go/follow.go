@@ -166,6 +166,12 @@ func (f *File) indexKey(x *index, under string) (string, error) {
 	f.mu.Lock()
 	typ := f.current()
 	f.mu.Unlock()
+	if x.starts == nil { // a header from a walk
+		var err error
+		if x, err = f.index(x.End); err != nil {
+			return "", err
+		}
+	}
 	node := x.root()
 	segs := segments(under)
 	for len(segs) > 0 {

@@ -421,14 +421,14 @@ func (w *Writer) writeIndex(st *state) error {
 	if err != nil {
 		return err
 	}
-	x, err := parseIndex(r, firstRecord)
+	x, err := parseIndex(r, firstRecord, false)
 	if err != nil {
 		return err
 	}
 	if err := w.out.write(line, w.bulk); err != nil {
 		return err
 	}
-	keep(w.File, &w.indexes, x.End, x)
+	w.newest.Store(x)
 	keep(w.File, &w.segments, x.End, st.recent)
 	w.st = newState(x, x.End)
 	return nil

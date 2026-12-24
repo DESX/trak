@@ -46,10 +46,11 @@ const (
 )
 
 type record struct {
-	kind   recKind
-	Append          // an index has Version, Time and the positions; a schema only the positions
-	vals   []uint64 // the line's VLQs after the body length
-	off    int64    // where they start, for errors
+	kind    recKind
+	Append           // an index has Version, Time and the positions; a schema only the positions
+	vals    []uint64 // the line's VLQs after the body length
+	letters []byte   // an index line's VLQs, as written, in the buffer it was read from
+	off     int64    // where they start, for errors
 
 	// Filled in by layout, for appends.
 	list   string // the item's list
@@ -102,7 +103,12 @@ func parseLine(line []byte, end, floor int64) (*record, error) {
 		return bad("no record ends here")
 	}
 	r.off = end - 1 - int64(len(rest))
-	vals, err := DecodeVLQs(rest, r.off)
+	limit := -1
+	if r.kind == recIndex {
+		// parseIndex reads them from the letters.
+		r.letters, limit = rest, 0
+	}
+	vals, err := decodeVLQs(rest, r.off, limit)
 	if err != nil {
 		return nil, err
 	}
