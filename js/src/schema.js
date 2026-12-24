@@ -10,12 +10,6 @@ const NUM = /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$/;
 const isNameStart = (c) => c === "_" || (c >= "A" && c <= "Z") || (c >= "a" && c <= "z");
 const isNameChar = (c) => isNameStart(c) || (c >= "0" && c <= "9");
 
-export function isName(s) {
-  if (!s || !isNameStart(s[0])) return false;
-  for (let i = 1; i < s.length; i++) if (!isNameChar(s[i])) return false;
-  return true;
-}
-
 /**
  * A field. `type` is the object type for objects, and the item's for lists of objects;
  * `item` is a list's item, named like the list; `hasDefault` and `default` are a leaf's,
