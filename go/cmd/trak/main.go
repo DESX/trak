@@ -158,8 +158,21 @@ func convertFile(out io.Writer, old, name string) error {
 	return nil
 }
 
+// open opens a file to read, and warns if it is damaged: what is read then ends
+// before the damage.
+func open(name string) (*trak.File, error) {
+	f, err := trak.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	if derr := f.Damage(); derr != nil {
+		fmt.Fprintf(os.Stderr, "trak: warning: %s is read only up to version %d: %v\n", name, f.Version(), derr)
+	}
+	return f, nil
+}
+
 func search(out io.Writer, a args) error {
-	f, err := trak.Open(a.pos[0])
+	f, err := open(a.pos[0])
 	if err != nil {
 		return err
 	}
@@ -178,7 +191,7 @@ func search(out io.Writer, a args) error {
 }
 
 func printSchema(out io.Writer, name string) error {
-	f, err := trak.Open(name)
+	f, err := open(name)
 	if err != nil {
 		return err
 	}
@@ -188,7 +201,7 @@ func printSchema(out io.Writer, name string) error {
 }
 
 func get(out io.Writer, a args) error {
-	f, err := trak.Open(a.pos[0])
+	f, err := open(a.pos[0])
 	if err != nil {
 		return err
 	}

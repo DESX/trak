@@ -27,6 +27,7 @@ type File struct {
 	mu      sync.Mutex // guards the fields below, and every state's contents
 	st      *state
 	schemas []schemaAt
+	seen    int64         // the size advance last looked at
 	wake    chan struct{} // closed when the version changes
 	closed  bool
 
@@ -472,10 +473,12 @@ func (f *File) schemaEnd(pos int64) int64 { return schemaIn(f.schemas, pos).end 
 func (f *File) advance(size int64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.seen = size
 	floor := firstRecord
 	if f.st != nil {
 		floor = f.st.size
 	}
+	dead := map[int64]bool{}
 	chunk := int64(64 << 10)
 	var firstErr error
 	for end := size; end > floor; {
@@ -494,8 +497,8 @@ func (f *File) advance(size int64) error {
 			if s == 0 && lo > floor {
 				break // the line may start before this chunk
 			}
-			if isLineStart(data[s:e]) {
-				if err = f.moveTo(lo+int64(e), lo, data); err == nil {
+			if isLineStart(data[s:e]) && !dead[lo+int64(e)] {
+				if err = f.moveTo(lo+int64(e), lo, data, dead); err == nil {
 					return nil
 				}
 				if firstErr == nil {
@@ -519,21 +522,33 @@ func (f *File) advance(size int64) error {
 // moveTo makes the record ending at end the last one, if it follows properly from
 // the state, or from an index line or the first schema. data is what was already read, from lo
 // on. Callers hold mu.
-func (f *File) moveTo(end, lo int64, data []byte) (err error) {
+//
+// When it fails, it adds to dead the ends of the records that can't be the last one
+// for the same reason: those that chain back to what is wrong. Without that, looking
+// for the end behind a damaged record would walk back to it from every record after.
+func (f *File) moveTo(end, lo int64, data []byte, dead map[int64]bool) (err error) {
 	floor := firstRecord
 	if f.st != nil {
 		floor = f.st.size
 	}
 	schemas := f.schemas
+	var recs []*record
+	bad := 0 // on failure, how many of recs, from the last back, are dead
 	defer func() {
 		if err != nil {
 			f.schemas = schemas
+			dead[end] = true
+			for _, r := range recs[:bad] {
+				dead[r.End] = true
+			}
 		}
 	}()
-	var recs []*record
 	var tree *index
 	win := &window{f: f, lo: lo, b: data}
 	for e := end; e > floor && tree == nil; {
+		if dead[e] {
+			return formatErr(e, "the record that ends here doesn't follow from the start")
+		}
 		r, err := win.rawRecord(e)
 		if err != nil {
 			return err
@@ -551,6 +566,7 @@ func (f *File) moveTo(end, lo int64, data []byte) (err error) {
 			return formatErr(r.Footer, "the group of appends isn't finished")
 		}
 		recs = append(recs, r)
+		bad = len(recs)
 		e = r.Start
 	}
 	var st *state
@@ -574,9 +590,11 @@ func (f *File) moveTo(end, lo int64, data []byte) (err error) {
 	}
 	for i := len(recs) - 1; i >= 0; i-- {
 		if err := f.apply(st, recs[i]); err != nil {
+			bad = i + 1
 			return err
 		}
 	}
+	bad = 0
 	if len(recs) > 0 && recs[0].kind == recAppend {
 		if _, err := f.body(recs[0]); err != nil {
 			return err
@@ -980,9 +998,29 @@ func rank(sorted []uint64, m uint64) int {
 
 func appendUint(b []byte, v uint64) []byte { return strconv.AppendUint(b, v, 10) }
 
-// damage tells a damaged file from one with a torn append at the end. It looks in
-// the bytes after the last valid record for a whole record that follows it, and
-// returns what is wrong with that one.
+// Damage returns what is wrong if the file is damaged before its end, so that this
+// File shows less than the file holds: whole records follow the last one it could
+// read. It is nil for a whole file, and for a torn append at the end, which a crash
+// leaves and which loses nothing that was finished. A writer refuses a damaged file.
+// It is about the file as Open or the last Refresh saw it.
+func (f *File) Damage() error {
+	f.mu.Lock()
+	size, last := f.seen, f.st.size
+	f.mu.Unlock()
+	if f.writer || size <= last {
+		return nil
+	}
+	return f.damage(size)
+}
+
+// damage tells a damaged file from one with a torn append at the end, and returns
+// what is wrong with a damaged one.
+//
+// A crash leaves the first part of a write: whole records, which are all valid, then
+// part of one. So the file is damaged if a whole record comes after bytes that are
+// none. A torn append's own text may hold lines that look like records, though: a
+// line counts if its version is later than any before it, which copied from this
+// file it isn't. When in doubt the file is damaged, since cutting can't be undone.
 func (f *File) damage(size int64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -994,7 +1032,7 @@ func (f *File) damage(size int64) error {
 	// Follow the records that chain on from the last valid one. Lines of a group
 	// that go on are passed over: if the group never ends, it is torn, and cut
 	// off whole; if a line ends it, that line is what is wrong.
-	next := from
+	next, version := from, f.st.version()
 	for at := 0; at < len(tail); {
 		n := bytes.IndexByte(tail[at:], '\n') + 1
 		if n == 0 {
@@ -1005,15 +1043,28 @@ func (f *File) damage(size int64) error {
 		if !isLineStart(line) {
 			continue
 		}
-		if r, err := parseLine(line, from+int64(at), firstRecord); err == nil && r.Start == next {
-			if r.More {
-				next = r.End
-				continue
+		r, err := parseLine(line, from+int64(at), firstRecord)
+		switch {
+		case err != nil:
+			if at == len(tail) {
+				return err // the file ends in a whole line, so it isn't torn
 			}
-			if err := f.moveTo(r.End, 0, nil); err != nil {
+		case r.Start == next && r.More:
+			next, version = r.End, r.Version
+		case r.Start == next:
+			if err := f.moveTo(r.End, 0, nil, map[int64]bool{}); err != nil {
 				return err
 			}
+			next, version = r.End, f.st.version()
+		case r.kind == recSchema && f.follows(r), r.kind != recSchema && r.Version > version:
+			return formatErr(next, "the file is damaged here: a whole record follows at byte %d", r.Footer)
 		}
 	}
 	return nil
+}
+
+// follows reports whether a schema's line links to the last schema known.
+func (f *File) follows(r *record) bool {
+	return len(r.vals) == 1 && r.vals[0] > 0 && r.vals[0] <= uint64(r.Start) &&
+		r.Start-int64(r.vals[0]-1) == f.schemas[len(f.schemas)-1].end
 }

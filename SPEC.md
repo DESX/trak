@@ -225,7 +225,7 @@ A **position** is where an append ends. The first position of a node is written 
 
 A crash can leave part of an append at the end of the file, or a group without its last line. A reader uses the last line that is a valid record and doesn't start with `=&[`: it parses, what is between it and the index line before it chains back without a gap, the versions and times follow each other, each item is the next of its list, and, for an append, the marks around its values are where the lengths say. It ignores the bytes after that, and a writer cuts them off when it opens the file.
 
-A writer cuts off an unfinished group whole. It must not cut off other whole records. If a complete line right after the last valid record ends a record that starts where that one ends, the file is damaged, not torn, and the writer refuses it.
+A writer cuts off an unfinished group whole. It must not cut off other whole records. If a complete line right after the last valid record ends a record that starts where that one ends, the file is damaged, not torn, and the writer refuses it. The same holds if any whole record comes later: a line that parses as an append's or an index line's, with a version after the last valid one's (or after those of the unfinished group), or as a schema's that links to the last valid schema; and if the file ends in a complete line that starts like a record's and doesn't parse. An unfinished group's own lines, each starting where the one before ends, are not damage. Text in a torn append can look like such a record; the writer then refuses a file it could have cut, which loses nothing.
 
 ## 8. Check
 
