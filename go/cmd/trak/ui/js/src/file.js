@@ -458,6 +458,7 @@ export class TrakFile {
       const first = run[0].version;
       const last = run[run.length - 1].version;
       for (; v >= first && v <= last; v += dir) if (hit(run[v - first])) return v;
+      // Nothing in this stretch: find the next that has something.
       if (under && v >= 1 && v <= this.version) v = await this.skip(v, dir, under);
     }
     return 0;

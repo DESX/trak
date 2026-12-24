@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -86,6 +87,9 @@ func (f *File) Wait(ctx context.Context, after uint64) (uint64, error) {
 
 // Changes calls fn for the appends of versions after < v ≤ upTo under a path, in
 // order. The empty path is the whole file.
+//
+// It reads only the stretches of the file where something under the path changed,
+// as the index tells.
 func (f *File) Changes(after, upTo uint64, under string, fn func(Append) error) error {
 	upTo = min(upTo, f.Version())
 	for v := after + 1; v <= upTo; {
@@ -93,19 +97,127 @@ func (f *File) Changes(after, upTo uint64, under string, fn func(Append) error) 
 		if err != nil {
 			return err
 		}
+		found := false
 		for _, a := range run[v-run[0].Version:] {
 			if a.Version > upTo {
 				return nil
 			}
 			if isUnder(a.Path, under) {
+				found = true
 				if err := fn(a); err != nil {
 					return err
 				}
 			}
 			v++
 		}
+		// After a stretch with nothing under the path, look for the next with something.
+		if under != "" && !found && v <= upTo {
+			if v, err = f.skip(v, under); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
+}
+
+// skip returns the first version at or after v that may hold a change under a
+// path; v follows the end of a stretch of the file already looked at. A path's
+// key in the index (indexKey) never comes back once it has changed.
+func (f *File) skip(v uint64, under string) (uint64, error) {
+	st, _ := f.now()
+	tree := st.tree
+	if tree == nil || v-1 > tree.Version {
+		return v, nil
+	}
+	a, err := f.firstIndex(tree, func(x *index) bool { return x.Version >= v-1 })
+	if err != nil || a.Version != v-1 {
+		return v, err
+	}
+	key, err := f.indexKey(a, under)
+	if err != nil {
+		return v, err
+	}
+	last, err := f.indexKey(tree, under)
+	if err != nil || last == key {
+		return tree.Version + 1, err
+	}
+	var kerr error
+	b, err := f.firstIndex(tree, func(x *index) bool {
+		if x.Version <= a.Version || kerr != nil {
+			return false
+		}
+		k, err := f.indexKey(x, under)
+		kerr = err
+		return k != key
+	})
+	if err == nil {
+		err = kerr
+	}
+	if err != nil || b.prev == 0 {
+		return v, err
+	}
+	p, err := f.index(b.prev)
+	if err != nil {
+		return v, err
+	}
+	return p.Version + 1, nil
+}
+
+// indexKey returns a string that, from one index line to a later one, changes if
+// anything under the path changed in between, and may change when nothing did.
+// Nodes are only ever written anew, so a node's place and a list's count never
+// come back.
+func (f *File) indexKey(x *index, under string) (string, error) {
+	f.mu.Lock()
+	typ := f.current()
+	f.mu.Unlock()
+	node := x.root()
+	segs := segments(under)
+	rel := ""
+	for i := 0; i < len(segs); i++ {
+		rel += segs[i]
+		slot := typ.slot(rel)
+		if slot < 0 {
+			rel += "."
+			continue
+		}
+		e, err := f.slotAt(node, slot)
+		if err != nil {
+			return "", err
+		}
+		if i == len(segs)-1 {
+			return fmt.Sprint(e), nil
+		}
+		i++
+		_, m, ok := splitItem("x." + segs[i])
+		if !ok || m >= e.count {
+			return "none", nil // not there yet, or not a path: nothing under it changed
+		}
+		items, err := f.page(e, m)
+		if err != nil {
+			return "", err
+		}
+		item := items[m%fanout].node
+		if i == len(segs)-1 {
+			return fmt.Sprint(item, e.marks), nil
+		}
+		if typ = typ.lists[slot].Field.Type; typ == nil {
+			return fmt.Sprint(e), nil
+		}
+		node, rel = item, ""
+	}
+	// An object, or a plain value: the lists inside it.
+	var b strings.Builder
+	for s, l := range typ.lists {
+		if strings.HasPrefix(l.Rel, rel) {
+			e, err := f.slotAt(node, s)
+			if err != nil {
+				return "", err
+			}
+			fmt.Fprint(&b, e, " ")
+		}
+	}
+	return b.String(), nil
 }
 
 func isUnder(path, under string) bool {
