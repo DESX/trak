@@ -129,14 +129,16 @@ export class Blocks {
     this.cache = new Map(); // block number → Uint8Array
     this.waiting = new Map(); // block number → [resolve, reject][]
     this.queued = false;
+    this.flying = new Set(); // requests under way: { keep }, blocks past keep bytes may have changed since
     this.size = source.size;
     this.log = log;
     this.requests = 0;
     this.bytesRead = 0;
   }
 
-  /** Forget blocks at or past offset, which may have grown. */
+  /** Forget blocks at or past offset, which may have grown, and those on their way. */
   invalidateFrom(offset) {
+    for (const f of this.flying) f.keep = Math.min(f.keep, offset);
     for (const k of [...this.cache.keys()]) if ((k + 1) * this.blockSize > offset) this.cache.delete(k);
   }
 
@@ -175,12 +177,16 @@ export class Blocks {
       return [off, Math.min(b * this.blockSize, this.size) - off];
     });
     const t0 = performance.now();
+    const flight = { keep: Infinity };
+    this.flying.add(flight);
     let parts;
     try {
       parts = await this.source.readRanges(ranges);
     } catch (e) {
       for (const w of waiting.values()) for (const [, fail] of w) fail(e);
       return;
+    } finally {
+      this.flying.delete(flight);
     }
     const bytes = ranges.reduce((s, r) => s + r[1], 0);
     this.requests++;
@@ -189,7 +195,8 @@ export class Blocks {
     runs.forEach(([a, b], i) => {
       for (let k = a; k < b; k++) {
         const blk = parts[i].subarray((k - a) * this.blockSize, (k - a + 1) * this.blockSize);
-        this.cache.set(k, blk);
+        // Those who asked before a refresh wanted no more than this; those after, more.
+        if ((k + 1) * this.blockSize <= flight.keep) this.cache.set(k, blk);
         for (const [ok] of waiting.get(k) ?? []) ok(blk);
       }
     });
