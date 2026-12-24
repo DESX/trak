@@ -523,7 +523,7 @@ type Leaf struct {
 	Field   *Field
 	Path    string
 	Present bool  // false: an opt left out, or a list with no items and no default
-	Default bool  // the value is the schema's default: nothing was written
+	Default bool  // nothing was written, so it is the schema's default; the writer leaves out a value equal to it
 	Len     int64 // in bytes
 
 	off int64

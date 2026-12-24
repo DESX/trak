@@ -274,7 +274,8 @@ type Hit struct {
 }
 
 // Search scans the file for text in values, newest first, and calls fn for each
-// value that holds it, until fn returns false.
+// value that holds it, until fn returns false. It looks at what was written:
+// a value left out because it was its field's default isn't found.
 func (f *File) Search(ctx context.Context, q Query, fn func(Hit) bool) error {
 	if q.Text == "" {
 		return valueErr("nothing to search for")
