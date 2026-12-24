@@ -22,7 +22,14 @@ func AppendVLQ(dst []byte, v uint64) []byte {
 // DecodeVLQs decodes concatenated letter VLQs. offset locates data in the
 // file for error messages.
 func DecodeVLQs(data []byte, offset int64) ([]uint64, error) {
-	return appendVLQs(make([]uint64, 0, len(data)), data, offset)
+	// Each VLQ ends in a capital letter, so counting them sizes the slice.
+	n := 0
+	for _, c := range data {
+		if c <= 'Z' {
+			n++
+		}
+	}
+	return appendVLQs(make([]uint64, 0, n), data, offset)
 }
 
 // appendVLQs decodes data like DecodeVLQs, appending to out.

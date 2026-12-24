@@ -166,7 +166,9 @@ func parseIndex(r *record, floor int64) (*index, error) {
 		switch n.kind {
 		case nodeObject:
 			slot := -1
-			for c := count(1 << 20); c > 0 && err == nil; c-- {
+			c := count(1 << 20)
+			n.slots = make([]slotEnt, 0, min(c, 64))
+			for ; c > 0 && err == nil; c-- {
 				slot += int(min(next(), 1<<20)) + 1
 				e := slotEnt{slot: slot}
 				cc := next()
@@ -186,13 +188,17 @@ func parseIndex(r *record, floor int64) (*index, error) {
 			}
 		case nodePage:
 			var p int64
-			for c := count(fanout); c > 0 && err == nil; c-- {
+			c := count(fanout)
+			n.items = make([]itemEnt, 0, c)
+			for ; c > 0 && err == nil; c-- {
 				p = place(p)
 				n.items = append(n.items, itemEnt{end: p, node: ptr()})
 			}
 		case nodeBranch:
 			var p int64
-			for c := count(fanout); c > 0 && err == nil; c-- {
+			c := count(fanout)
+			n.kids = make([]kidEnt, 0, c)
+			for ; c > 0 && err == nil; c-- {
 				p = place(p)
 				k := kidEnt{first: p, node: ptr()}
 				if k.node.none() {
