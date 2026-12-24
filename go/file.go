@@ -268,8 +268,11 @@ func (f *File) lineAt(end, guess int64) (*record, error) {
 // lastLine parses the line that ends b, the bytes of the file from lo to end. It
 // reports false if b doesn't hold the whole line.
 func lastLine(b []byte, lo, end int64) (r *record, whole bool, err error) {
-	if len(b) == 0 || b[len(b)-1] != '\n' {
+	if len(b) == 0 {
 		return nil, false, nil
+	}
+	if b[len(b)-1] != '\n' {
+		return nil, true, formatErr(end, "no record ends here")
 	}
 	i := bytes.LastIndexByte(b[:len(b)-1], '\n')
 	if i < 0 && lo != firstRecord {
@@ -282,9 +285,10 @@ func lastLine(b []byte, lo, end int64) (r *record, whole bool, err error) {
 // window reads lines from the end of the file back in large pieces, for walking
 // over many records.
 type window struct {
-	f  *File
-	lo int64
-	b  []byte
+	f    *File
+	lo   int64
+	b    []byte
+	size int64 // how much to read next, if less than windowSize; it grows
 }
 
 const windowSize = 256 << 10
@@ -295,8 +299,12 @@ func (w *window) rawRecord(end int64) (*record, error) {
 	if r, whole, err := w.line(end); whole {
 		return r, err
 	}
-	if end > firstRecord {
-		lo := max(end-windowSize, firstRecord)
+	for n := int64(0); end > firstRecord && n < windowSize; {
+		if n = windowSize; w.size > 0 && w.size < n {
+			n = w.size
+			w.size *= 8
+		}
+		lo := max(end-n, firstRecord)
 		b, err := w.f.read(lo, end-lo)
 		if err != nil {
 			return nil, err
@@ -545,13 +553,15 @@ func (f *File) moveTo(end, lo int64, data []byte, dead map[int64]bool) (err erro
 		}
 	}()
 	var tree *index
-	win := &window{f: f, lo: lo, b: data}
+	// Most ends that are none show it in the first record or two, so start small.
+	win := &window{f: f, lo: lo, b: data, size: 4 << 10}
 	for e := end; e > floor && tree == nil; {
 		if dead[e] {
 			return formatErr(e, "the record that ends here doesn't follow from the start")
 		}
 		r, err := win.rawRecord(e)
 		if err != nil {
+			dead[e] = true
 			return err
 		}
 		if r.kind == recIndex {

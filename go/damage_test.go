@@ -388,3 +388,36 @@ func TestDamagedFirstSchema(t *testing.T) {
 		w.Close()
 	}
 }
+
+// Text that is all lines like records costs one walk, not one for each line.
+func TestTornTextOfManyRecords(t *testing.T) {
+	name := temp(t)
+	w := create(t, name, countSchema, 1000)
+	for i := 0; i < 10; i++ {
+		app(t, w, "a", i)
+	}
+	w.Close()
+	whole, _ := os.ReadFile(name)
+	for what, line := range map[string]string{
+		"nothing before": "==[ a.1 2 20261113T090002.000Z ]==PG\n",
+		"far back":       "==[ a.1 2 20261113T090002.000Z ]==bAAAG\n",
+	} {
+		t.Run(what, func(t *testing.T) {
+			b := append(bytes.Clone(whole), "--[ t ]--\n"...)
+			b = append(b, strings.Repeat(line, 100_000)...)
+			os.WriteFile(name, append(b, "and th"...), 0o644)
+			start := time.Now()
+			f, err := Open(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			if d := time.Since(start); d > 2*time.Second {
+				t.Errorf("opening it took %v", d)
+			}
+			if f.Version() != 10 || f.Damage() != nil {
+				t.Error(f.Version(), f.Damage())
+			}
+		})
+	}
+}
