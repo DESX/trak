@@ -36,6 +36,7 @@ Bittle's `docs/NEEDS.md` says nothing blocks it, and lists five wishes. All five
 
 ## Run on 2026-12-24, and passed
 
+- **The viewer on trak 1.2 files** (E37): `trak serve` over the deployed viewer's two 1.2 files (4.5 and 5.3 GB) converted both in the background, the delta file in 4.4 minutes, and answered 503 until each was ready. In headless Chromium each then opened in 0.7 to 0.8 s, with 3,280,851 versions and 334 sessions, and no page errors. The browser test now opens a 1.2 vector too.
 - **For a long-running host** (Bittle in production): a writer making 3 million appends over 2,000 lists with a reader following stays at about 80 MB, where it grew past 1.3 GB (E36). 80 SIGKILLs of a writer in the middle of groups, half with fsync on: every group whole or absent, nothing lost, `check` clean after the next writer opened the file. A full disk, made with a file-size limit: the failing append leaves nothing, the writer goes on once there is room, `check` is clean.
 - **Bittle's start-up at scale:** a replica of its host's `load` on 50 sessions and 108,000 turns read 756,000 items in 5.7 s; reading only the last items and, with `List.After`, what came after the last prompt, 1.5 s.
 - **CI now runs for this branch.** All 13 jobs passed: Go stable and oldstable on Linux, macOS and Windows (vet, tests, `-race` except on Windows, staticcheck, 60 s of fuzzing, `check` of a 200 MB generated file), JavaScript on Node 18, 20 and 22 and on macOS and Windows, and the viewer's test in headless Chromium.
