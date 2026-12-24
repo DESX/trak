@@ -253,8 +253,8 @@ func (o *Object) leafOf(r *record, f *Field, rel string) Leaf {
 			l.Present, l.off, l.Len = true, r.Start+p.off, p.n
 		} else if p.field.HasDefault {
 			l.setDefault(p.field.Default)
-		} else if f.HasDefault { // it was opt then
-			l.setDefault(f.Default)
+		} else if d, ok := o.v.lateDefault(r, f, full); ok { // it was opt then
+			l.setDefault(d)
 		}
 		return l
 	}
@@ -265,10 +265,43 @@ func (o *Object) leafOf(r *record, f *Field, rel string) Leaf {
 			return l
 		}
 	}
-	if f.HasDefault {
-		l.setDefault(f.Default)
+	if d, ok := o.v.lateDefault(r, f, full); ok {
+		l.setDefault(d)
 	}
 	return l
+}
+
+// lateDefault returns the default of a value that the item's append, r, says nothing
+// about: the newest schema's, or that of the last one after the append that had one,
+// so that dropping a default takes nothing from the items that had it. f is the
+// newest schema's field, and rel its path from the item.
+func (v *View) lateDefault(r *record, f *Field, rel string) (string, bool) {
+	if f.HasDefault {
+		return f.Default, true
+	}
+	later := v.schemasSince(r.Start)[1:]
+	for i := len(later) - 1; i >= 0; i-- {
+		if f := later[i].s.Field(r.Path + "." + rel); f != nil && f.HasDefault {
+			return f.Default, true
+		}
+	}
+	return "", false
+}
+
+// schemasSince returns the schema in force at pos and those after it, up to the
+// view's newest.
+func (v *View) schemasSince(pos int64) []schemaAt {
+	v.f.mu.Lock()
+	all := v.f.schemas
+	v.f.mu.Unlock()
+	for len(all) > 1 && all[len(all)-1].s != v.schema {
+		all = all[:len(all)-1]
+	}
+	i := len(all) - 1
+	for i > 0 && all[i].end > pos {
+		i--
+	}
+	return all[i:]
 }
 
 // Leaves returns the object's plain values, nested objects' included, in schema

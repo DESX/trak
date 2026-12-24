@@ -83,7 +83,7 @@ A file can be given a new schema at any point. It must be able to read what is a
 
 An append is laid out by the schema in force where it stands: the last one before it. A field newer than the item reads as its default or as absent.
 
-A list's default, read as of a past moment, comes from the schema in force at that moment. The default of a plain value comes from the schema in force when the item was written, if that schema gives it one, and otherwise from the newest.
+A list's default, read as of a past moment, comes from the schema in force at that moment. The default of a plain value comes from the schema in force when the item was written, if that schema gives it one, and otherwise from the newest later one that does. So a schema may drop a default, and items that read as it still do.
 
 ## 4. The file
 

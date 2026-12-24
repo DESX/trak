@@ -115,3 +115,27 @@ func TestTornTextLikeRecords(t *testing.T) {
 		t.Fatalf("%d bytes, want %d", w.Size(), len(whole))
 	}
 }
+
+// Items that read as a field's default keep it when a later schema drops it.
+func TestDroppedDefault(t *testing.T) {
+	name := temp(t)
+	w := create(t, name, "root r { xs: list({ s: str, o: opt(num) }) }\n", 1000)
+	app(t, w, "xs", map[string]any{"s": "old"})
+	w.Close()
+	w = create(t, name, "root r { xs: list({ s: str, o: opt(num), lvl: num = 1 }) }\n", 1000)
+	w.Close()
+	w = create(t, name, "root r { xs: list({ s: str, o: opt(num), lvl: num }) }\n", 1000)
+	app(t, w, "xs", map[string]any{"s": "new", "lvl": 3})
+	if _, err := w.Append("xs", map[string]any{"s": "bad"}); err == nil {
+		t.Error("lvl is required now, and was left out")
+	}
+	v := w.Latest()
+	for path, want := range map[string]string{"xs.0.lvl": "1", "xs.1.lvl": "3", "xs.0.o": ""} {
+		if got := text(t, v, path); got != want {
+			t.Errorf("%s is %q, want %q", path, got, want)
+		}
+	}
+	if l, _ := v.Get("xs.0.o"); l.(Leaf).Present {
+		t.Error("an opt that never had a default is there")
+	}
+}

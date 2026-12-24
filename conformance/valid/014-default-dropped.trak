@@ -1,0 +1,29 @@
+trak 2.0
+root r {
+  a: list({ s: str, o: opt(num) }),
+}
+##[ schema ]##bVA
+s: 0
+==[ a.0 1 20261113T090001.000Z ]==FBA
+root r {
+  a: list({ s: str, o: num = 5, lvl: num = 1, in: { x: str = "x" } }),
+}
+##[ schema ]##dEbS
+s: 1
+==[ a.1 2 20261113T090002.000Z ]==FBAAA
+##[ index 2 20261113T090002.000Z ]##BAAbUBCfQAfQAABAEBA
+root r {
+  a: list({ s: str, o: opt(num), lvl: num, in: { x: opt(str) } }),
+}
+##[ schema ]##dAdY
+s: 2
+lvl: 7
+==[ a.2 3 20261113T090003.000Z ]==MBABA
+root r {
+  a: list({ s: str, o: opt(num), lvl: num, in: { x: opt(str), y: opt(str) } }),
+}
+##[ schema ]##dNcB
+s: 3
+lvl: 7
+==[ a.3 4 20261113T090004.000Z ]==MBABAA
+##[ index 4 20261113T090004.000Z ]##CmBmBcCBEtUAfQAhXAgHAABAIBA

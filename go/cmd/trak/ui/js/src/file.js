@@ -598,8 +598,22 @@ export class TView {
     this.pos = pos; // items whose append ends after it aren't there yet
     this.version = last?.version ?? 0;
     this.ms = last?.ms ?? 0;
+    this.schemas = file.schemas;
     this.schema = file.schema;
     this.defaults = defaults; // the schema whose defaults apply
+  }
+  /**
+   * The default of a value that the append r says nothing about, or null: the newest
+   * schema's, or that of the last one after r that had one. f is the newest schema's
+   * field, and rel its path from the item.
+   */
+  lateDefault(r, f, rel) {
+    if (f.hasDefault) return f.default;
+    for (let i = this.schemas.length - 1; i > 0 && this.schemas[i].end > r.start; i--) {
+      const g = this.schemas[i].schema.field(`${r.path}.${rel}`);
+      if (g?.hasDefault) return g.default;
+    }
+    return null;
   }
   root() {
     return new TObject(this, this.schema.root, "", { type: this.schema.root, end: 0, node: this.st.tree?.root ?? null, removed: false }, "");
@@ -678,10 +692,10 @@ export class TObject {
     const path = this.child(rel);
     const p = r.leaves.find((x) => x.rel === full);
     if (p?.present) return new TLeaf(this.file, f, path, r, r.start + p.off, p.n);
-    if (p) return new TLeaf(this.file, f, path, r, 0, 0, p.field.hasDefault ? p.field.default : f.hasDefault ? f.default : null);
+    if (p) return new TLeaf(this.file, f, path, r, 0, 0, p.field.hasDefault ? p.field.default : this.view.lateDefault(r, f, full));
     // The append is older than the field, or the field's object is absent.
     const gone = r.gone.some((g) => full.startsWith(g));
-    return new TLeaf(this.file, f, path, r, 0, 0, !gone && f.hasDefault ? f.default : null);
+    return new TLeaf(this.file, f, path, r, 0, 0, gone ? null : this.view.lateDefault(r, f, full));
   }
 
   /** Every plain leaf, nested objects' included, in schema order. */
