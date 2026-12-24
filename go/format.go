@@ -142,11 +142,22 @@ func parseLine(line []byte, end, floor int64) (*record, error) {
 // splitItem splits an item's path into its list and number.
 func splitItem(path string) (list string, m uint64, ok bool) {
 	i := strings.LastIndexByte(path, '.')
-	if i <= 0 || !isIndex(path[i+1:]) {
+	if i <= 0 {
 		return "", 0, false
 	}
-	m, err := strconv.ParseUint(path[i+1:], 10, 63)
-	return path[:i], m, err == nil
+	if m, ok = itemNumber(path[i+1:]); !ok {
+		return "", 0, false
+	}
+	return path[:i], m, true
+}
+
+// itemNumber parses one segment of a path as an item number.
+func itemNumber(seg string) (uint64, bool) {
+	if !isIndex(seg) {
+		return 0, false
+	}
+	m, err := strconv.ParseUint(seg, 10, 63)
+	return m, err == nil
 }
 
 // isIndex reports whether s is an item number: decimal, no leading zero.

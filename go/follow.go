@@ -168,23 +168,19 @@ func (f *File) indexKey(x *index, under string) (string, error) {
 	f.mu.Unlock()
 	node := x.root()
 	segs := segments(under)
-	rel := ""
-	for i := 0; i < len(segs); i++ {
-		rel += segs[i]
-		slot := typ.slot(rel)
+	for len(segs) > 0 {
+		slot, n := nextList(typ, segs)
 		if slot < 0 {
-			rel += "."
-			continue
+			break
 		}
 		e, err := f.slotAt(node, slot)
 		if err != nil {
 			return "", err
 		}
-		if i == len(segs)-1 {
+		if segs = segs[n:]; len(segs) == 0 {
 			return fmt.Sprint(e), nil
 		}
-		i++
-		_, m, ok := splitItem("x." + segs[i])
+		m, ok := itemNumber(segs[0])
 		if !ok || m >= e.count {
 			return "none", nil // not there yet, or not a path: nothing under it changed
 		}
@@ -193,15 +189,19 @@ func (f *File) indexKey(x *index, under string) (string, error) {
 			return "", err
 		}
 		item := items[m%fanout].node
-		if i == len(segs)-1 {
+		if segs = segs[1:]; len(segs) == 0 {
 			return fmt.Sprint(item, e.marks), nil
 		}
 		if typ = typ.lists[slot].Field.Type; typ == nil {
 			return fmt.Sprint(e), nil
 		}
-		node, rel = item, ""
+		node = item
 	}
 	// An object, or a plain value: the lists inside it.
+	rel := ""
+	if len(segs) > 0 {
+		rel = strings.Join(segs, ".") + "."
+	}
 	var b strings.Builder
 	for s, l := range typ.lists {
 		if strings.HasPrefix(l.Rel, rel) {

@@ -614,24 +614,20 @@ func (f *File) findList(st *state, list string) (slotEnt, error) {
 		node = st.tree.root()
 	}
 	segs := segments(list)
-	path, rel := "", ""
-	for i := 0; i < len(segs); i++ {
-		rel += segs[i]
-		path += segs[i]
-		slot := typ.slot(rel)
+	for at := 0; ; {
+		slot, n := nextList(typ, segs[at:])
 		if slot < 0 {
-			rel += "."
-			path += "."
-			continue
+			return slotEnt{}, notFound("%s is not a list", list)
 		}
+		at += n
 		e, err := f.slotAt(node, slot)
-		if err != nil || i == len(segs)-1 {
+		if err != nil || at == len(segs) {
 			return e, err
 		}
-		i++
-		_, m, ok := splitItem("x." + segs[i])
+		path := strings.Join(segs[:at], ".")
+		m, ok := itemNumber(segs[at])
 		if !ok {
-			return e, notFound("%s needs an item number, not %q", path, segs[i])
+			return e, notFound("%s needs an item number, not %q", path, segs[at])
 		}
 		node = nref{}
 		if m < e.count {
@@ -646,10 +642,23 @@ func (f *File) findList(st *state, list string) (slotEnt, error) {
 		if typ = typ.lists[slot].Field.Type; typ == nil {
 			return e, notFound("%s holds values, not objects", path)
 		}
-		path += "." + segs[i] + "."
-		rel = ""
+		at++
 	}
-	return slotEnt{}, notFound("%s is not a list", list)
+}
+
+// nextList finds the list that the first segments of a path name, in an object
+// of type typ. It returns the list's slot and how many segments name it, or a
+// slot of -1 if none do.
+func nextList(typ *Type, segs []string) (slot, n int) {
+	rel := ""
+	for i, seg := range segs {
+		rel += seg
+		if slot := typ.slot(rel); slot >= 0 {
+			return slot, i + 1
+		}
+		rel += "."
+	}
+	return -1, len(segs)
 }
 
 // isRemoved reports whether item m of a list is removed now. Callers hold mu.

@@ -376,31 +376,28 @@ func (f *File) buildIndex(st *state) ([]byte, error) {
 	root := &touched{typ: f.current(), lists: map[int]*touchedList{}}
 	for path, tl := range st.tail {
 		obj, segs := root, segments(path)
-		rel := ""
-		for i := 0; i < len(segs); i++ {
-			rel += segs[i]
-			slot := obj.typ.slot(rel)
+		for {
+			slot, n := nextList(obj.typ, segs)
 			if slot < 0 {
-				rel += "."
-				continue
+				break
 			}
 			t := obj.lists[slot]
 			if t == nil {
 				t = &touchedList{items: map[uint64]*touched{}}
 				obj.lists[slot] = t
 			}
-			if i == len(segs)-1 {
+			if segs = segs[n:]; len(segs) == 0 {
 				t.tail = tl
 				break
 			}
-			i++
-			_, m, _ := splitItem("x." + segs[i])
+			m, _ := itemNumber(segs[0])
+			segs = segs[1:]
 			sub := t.items[m]
 			if sub == nil {
 				sub = &touched{typ: obj.typ.lists[slot].Field.Type, lists: map[int]*touchedList{}}
 				t.items[m] = sub
 			}
-			obj, rel = sub, ""
+			obj = sub
 		}
 	}
 	w := &indexer{f: f, start: st.size}
