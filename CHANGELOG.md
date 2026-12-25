@@ -9,6 +9,13 @@ is separate since trak 2.0.
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-24
+
+The JS reader and the viewer are 2.0.0. The Go module keeps its path,
+`github.com/desx/trak/go`, and has no tag of its own: take it by commit. A Go tag
+`v2.0.0` would need the path `.../go/v2`. Moving from 1.2, and for Bittle from the
+build it pinned: [docs/MIGRATING.md](docs/MIGRATING.md).
+
 A new format, trak 2.0. `trak convert` rewrites 1.2 files. See
 [docs/ASSESSMENT.md](docs/ASSESSMENT.md) for why, and [SPEC.md](SPEC.md).
 

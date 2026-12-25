@@ -59,3 +59,65 @@ These hold typed event streams, often one file per session. 2.0 holds everything
 5. **Check:** `trak check new.trak` must say `ok`. Compare the counts, and look at the file with `trak serve`.
 
 Keep the old files until the new one has been checked.
+
+## Bittle: from the build of 2026-12-24 to 2.0.0
+
+Bittle pins `341c3cd`. Moving to 2.0.0 changes no call it makes: the Go API only gains
+`File.Damage`. What changes is what happens to a damaged file, and a few corners that
+the review fixed.
+
+**The import.** The path stays `github.com/desx/trak/go`, with no tag:
+
+```sh
+go get github.com/desx/trak/go@main   # once 2.0.0 is on main; a commit before that
+go mod tidy
+```
+
+`go.mod` then holds a version like `v1.1.1-0.<date>-<commit>`, as now.
+
+**`OpenWriter` refuses a damaged file.** A torn append at the end, which a crash
+leaves, is still cut off without a word: nothing finished is lost. But when whole
+records follow bytes that aren't one, the writer used to cut them off as if torn,
+and now refuses the file and leaves it as it is (DECISIONS E38, E42). The error is
+a `*trak.FormatError`, whose `Offset` is where the damage starts. The writer can't
+mend it: versions and item numbers would no longer follow each other.
+
+For Bittle that means `host.Open` fails on such a file, and it should say so in
+words a person can act on rather than start over:
+
+```go
+w, err := trak.OpenWriter(o.File, schema(o.Modules), &trak.Options{Now: o.Now})
+var fe *trak.FormatError
+if errors.As(err, &fe) {
+	return nil, fmt.Errorf("%s is damaged at byte %d, so it can't be written to: %v. "+
+		"Its first part can still be read; move it aside to start a new record", o.File, fe.Offset, err)
+}
+```
+
+Don't cut the file automatically at `Offset`: what follows the damage is still there
+and may be recovered by hand.
+
+**Readers say what they leave out.** `trak.Open` still opens a damaged file, and shows
+what comes before the damage. `f.Damage()` tells you that is so; it is nil for a whole
+file and for a torn end. Where Bittle reads a file it didn't just write
+(`Settings.load` in `settings`), check it once after opening:
+
+```go
+if d := f.Damage(); d != nil {
+	logf("%s is damaged, so only its first part is read: %v", file, d)
+}
+```
+
+The `trak` commands warn the same way, and the viewer shows a notice over a damaged file.
+
+**Smaller changes in behaviour.**
+
+- `Together` drops the whole group if one of its appends could not be written, even if
+  `fn` passes over the error. Bittle's loop returns that error already, so nothing changes
+  for it.
+- `Bulk` ends as usual when `fn` panics, so what it appended is written; it used to stay
+  in memory, reported as written.
+- A schema that drops a field's default no longer takes it from older items (E40). An
+  `opt` object added by a newer schema is absent from older items, defaults and all (E41).
+- A schema that `OpenWriter` refuses leaves the file as it was, a torn end included.
+- `trak convert` refuses a damaged 1.2 file instead of dropping what follows the damage.
