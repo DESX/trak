@@ -119,10 +119,13 @@ func (w *Writer) AppendAt(list string, value any, t time.Time) (Append, error)
 func (w *Writer) Remove(item string) (Append, error)
 func (w *Writer) Restore(item string) (Append, error)
 func (w *Writer) Bulk(fn func() error) error
+func (w *Writer) Batch(fn func(b *Batch) error) error
 func (w *Writer) Together(fn func(g *Group) error) error
 func (w *Writer) Close() error
 
 func (g *Group) Append(list string, value any) (Append, error)
+
+func (b *Batch) Append(list string, value any) (Append, error) // and AppendAt, Remove, Restore, Together, View
 func (g *Group) Remove(item string) (Append, error)
 func (g *Group) Restore(item string) (Append, error)
 func (g *Group) View() *View // as it will be if the group ends now
@@ -149,7 +152,8 @@ w.Restore("sessions.12")
 - An object is a `map[string]any`, nested maps for nested objects. Text is a `string` or `[]byte`, a `num` any Go number or a string. Leave out what is optional or has a default. Append lists inside a new item separately.
 - Item numbers never change or get reused, so a path is an address for good. A removed item can still be read by its path and appended to.
 - If the clock steps back, the event gets the time of the one before it.
-- `Bulk` runs fn with writes held in memory and written in large pieces, for generators. Nothing is on disk for certain until it returns. It ends the same way if fn fails or panics: what was appended stays.
+- `Bulk` runs fn with writes held in memory and written in large pieces, for generators. Nothing is on disk for certain until it returns. It ends the same way if fn fails or panics: what was appended stays. This holds for every append made while it runs, from any goroutine, even with `Sync`: an `Append` that returns meanwhile is not on disk yet.
+- `Batch` is `Bulk` for a writer that other goroutines append to: fn appends through `b`, and other appends wait until it returns, so each one that returns is on disk with `Sync`, as outside it.
 - `Together` makes several appends one: after a crash the file has all of them or none, and readers, here or in another process, see them all at once. They share one time and keep one version each. Other appends wait until it returns, and fn must append only through `g`. If fn returns an error, or an append in it could not be written, nothing it made is kept and the file is as before.
 
 ```go

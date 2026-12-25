@@ -1,3 +1,5 @@
+//go:build linux
+
 // Command crash tests what a trak file holds after a crash, using only the public
 // package. docs/CRASH.md says what each part shows and how to run it (run.sh).
 package main

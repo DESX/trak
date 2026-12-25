@@ -1,3 +1,5 @@
+//go:build linux
+
 package main
 
 import (
@@ -542,12 +544,21 @@ func copying(a []string) {
 }
 
 // bulkloss: an Append that returns while another goroutine is in Bulk, then kill -9.
+// With "batch", in Batch instead, which makes it wait until the batch is written.
 func bulkloss(a []string) {
+	batch := len(a) > 0 && a[len(a)-1] == "batch"
+	if batch {
+		a = a[:len(a)-1]
+	}
 	if len(a) == 2 {
 		w, err := open(a[1], true)
 		must(err)
 		in, hold := make(chan bool), make(chan bool)
-		go w.Bulk(func() error { close(in); <-hold; return nil })
+		if batch {
+			go w.Batch(func(*trak.Batch) error { close(in); time.Sleep(100 * time.Millisecond); return nil })
+		} else {
+			go w.Bulk(func() error { close(in); <-hold; return nil })
+		}
 		<-in
 		x, err := w.Append("t", turn(1, 1, 1, 50))
 		fmt.Printf("Append with Sync on returned version %d, error %v\n", x.Version, err)
@@ -560,10 +571,15 @@ func bulkloss(a []string) {
 	defer os.RemoveAll(dir)
 	name := filepath.Join(dir, "b.trak")
 	var out bytes.Buffer
-	c := exec.Command(os.Args[0], "bulkloss", "child", name)
+	args := []string{"bulkloss", "child", name}
+	what := "Bulk"
+	if batch {
+		args, what = append(args, "batch"), "Batch"
+	}
+	c := exec.Command(os.Args[0], args...)
 	c.Stdout, c.Stderr = &out, &out
 	c.Run()
-	fmt.Print("an append beside a Bulk\n", out.String())
+	fmt.Printf("an append beside a %s\n%s", what, out.String())
 	f, err := trak.Open(name)
 	must(err)
 	fmt.Printf("after kill -9 the file is at version %d\n", f.Version())

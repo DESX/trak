@@ -451,6 +451,11 @@ func (w *Writer) writeIndex(st *state) error {
 // writing a great many at once. Readers in this process see each append as usual;
 // subscribers wake, and the file is complete on disk, when it returns, also with an
 // error or a panic from fn: what was appended stays.
+//
+// Every append made while Bulk runs, by fn or by any other goroutine, is held in
+// memory until Bulk returns, even with Options.Sync: an Append that returns
+// meanwhile is not on disk yet, and a crash loses it. Where other goroutines
+// append while a great many are written, use Batch, which makes them wait.
 func (w *Writer) Bulk(fn func() error) (err error) {
 	w.mu.Lock()
 	if w.bulk {
@@ -462,20 +467,98 @@ func (w *Writer) Bulk(fn func() error) (err error) {
 	defer func() { // also when fn panics
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		w.bulk = false
-		if ferr := w.out.flush(); ferr != nil {
-			w.fail(ferr)
-			err = ferr
-			return
+		if berr := w.endBulk(); berr != nil {
+			err = berr
 		}
-		if serr := w.sync(); serr != nil {
-			err = serr
-			return
-		}
-		w.changed()
 	}()
 	return fn()
 }
+
+// endBulk writes and syncs what a Bulk or Batch held. Callers hold w.mu.
+func (w *Writer) endBulk() error {
+	w.bulk = false
+	if err := w.out.flush(); err != nil {
+		w.fail(err)
+		return err
+	}
+	if err := w.sync(); err != nil {
+		return err
+	}
+	w.changed()
+	return nil
+}
+
+// Batch is Bulk with appends made through b, which fn alone uses. Other appends to
+// the file wait until it returns, so that each one that returns is on disk with
+// Options.Sync, as outside a Batch. fn must not append through w itself.
+func (w *Writer) Batch(fn func(b *Batch) error) (err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.bulk {
+		return fmt.Errorf("trak: already in Bulk")
+	}
+	w.bulk = true
+	b := &Batch{w: w}
+	defer func() { // also when fn panics
+		b.done = true
+		if berr := w.endBulk(); berr != nil {
+			err = berr
+		}
+	}()
+	return fn(b)
+}
+
+// Batch makes the appends of one call to Writer.Batch.
+type Batch struct {
+	w    *Writer
+	done bool
+}
+
+func (b *Batch) state() (*state, error) {
+	if b.done {
+		return nil, fmt.Errorf("trak: the batch is over")
+	}
+	return b.w.ready()
+}
+
+// Append is Writer.Append inside the batch.
+func (b *Batch) Append(list string, value any) (Append, error) {
+	return b.AppendAt(list, value, b.w.opt.Now())
+}
+
+// AppendAt is Writer.AppendAt inside the batch.
+func (b *Batch) AppendAt(list string, value any, t time.Time) (Append, error) {
+	st, err := b.state()
+	if err != nil {
+		return Append{}, err
+	}
+	return b.w.add(st, list, value, t)
+}
+
+// Remove is Writer.Remove inside the batch.
+func (b *Batch) Remove(item string) (Append, error) { return b.mark(item, Removed) }
+
+// Restore is Writer.Restore inside the batch.
+func (b *Batch) Restore(item string) (Append, error) { return b.mark(item, Restored) }
+
+func (b *Batch) mark(item string, op Op) (Append, error) {
+	st, err := b.state()
+	if err != nil {
+		return Append{}, err
+	}
+	return b.w.markIn(st, item, op, b.w.opt.Now())
+}
+
+// Together is Writer.Together inside the batch.
+func (b *Batch) Together(fn func(g *Group) error) error {
+	if b.done {
+		return fmt.Errorf("trak: the batch is over")
+	}
+	return b.w.together(fn)
+}
+
+// View shows the file with what the batch has appended so far.
+func (b *Batch) View() *View { return b.w.Latest() }
 
 // Group makes the appends of one call to Together.
 type Group struct {
@@ -497,6 +580,11 @@ type Group struct {
 func (w *Writer) Together(fn func(g *Group) error) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	return w.together(fn)
+}
+
+// together is Together for callers that hold w.mu.
+func (w *Writer) together(fn func(g *Group) error) error {
 	if w.group != nil {
 		return fmt.Errorf("trak: already in Together")
 	}

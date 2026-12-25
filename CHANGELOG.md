@@ -9,6 +9,17 @@ is separate since trak 2.0.
 
 ## [Unreleased]
 
+### Added
+
+- `Writer.Batch`: `Bulk` with its own handle. Other goroutines' appends wait until it
+  returns, so with `Options.Sync` an append that returns is on disk (DECISIONS E46).
+
+### Fixed
+
+- `Bulk`'s docs say that every append made while it runs, from any goroutine, is held
+  in memory until it returns, also with `Options.Sync`: before, an `Append` beside a
+  `Bulk` returned a version that a crash could lose.
+
 ## [2.0.0] - 2026-12-24
 
 The JS reader and the viewer are 2.0.0. The Go module keeps its path,
