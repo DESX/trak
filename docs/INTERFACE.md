@@ -107,6 +107,13 @@ func Open(name string) (*File, error)
 func (f *File) Damage() error
 ```
 
+What a crash leaves depends on what stops:
+
+- **The process** (a panic, `kill -9`, an out-of-memory kill): what an append wrote is with the system already, so every append that returned is in the file, `Sync` or not. The one being written may be cut off; the next writer cuts it. Appends made during a `Bulk` are the exception: see `Bulk`.
+- **The machine** (power, a kernel crash): with `Sync`, every append that returned is in the file, if its fsync succeeded. The one being written may make the next `OpenWriter` refuse the file as damaged, or be kept with zeros in its text.
+- **The machine, without `Sync`**: what was written since the system last wrote it back, usually some seconds, may be lost, and not only at the end. The system writes pages in any order, so a lost page can leave a gap: the next `OpenWriter` refuses the file as damaged, or an older append reads with zeros in its text, which nothing reading the file notices. Use `Sync` for a file that must come through a power loss whole; it costs an fsync for each append.
+
+
 One writer at a time: a second one gets `trak.ErrLocked`. A `Writer` is also a `File`, so the engine opens the file once and reads and writes through it.
 
 **Changing the schema.** A new release passes its new schema to `OpenWriter`. It may add types, fields, lists and enum words, and change or drop defaults, and change comments. A new plain field needs `opt` or a default, so that old items can be read. Anything else (removing or retyping a field) is a `*SchemaError`, and the file is untouched.

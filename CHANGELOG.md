@@ -9,6 +9,10 @@ is separate since trak 2.0.
 
 ## [Unreleased]
 
+This becomes 2.1.0, not 2.0.1: `Writer.Batch` is a new method, and by semantic
+versioning, which Go's modules follow, a release that adds to the API is a minor one.
+Nothing that worked in 2.0.0 stops working.
+
 ### Added
 
 - `Writer.Batch`: `Bulk` with its own handle. Other goroutines' appends wait until it
@@ -19,6 +23,10 @@ is separate since trak 2.0.
 - `Bulk`'s docs say that every append made while it runs, from any goroutine, is held
   in memory until it returns, also with `Options.Sync`: before, an `Append` beside a
   `Bulk` returned a version that a crash could lose.
+- INTERFACE.md and SPEC §7 say what a crash leaves: a process crash loses no append
+  that returned, `Sync` or not; a power loss, with `Sync`, may spoil only the append
+  being written; without `Sync` it may lose any page written in the last seconds, also
+  in the middle, so the file is refused as damaged or older text holds zeros.
 
 ## [2.0.0] - 2026-12-24
 
