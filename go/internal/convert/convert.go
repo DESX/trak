@@ -50,7 +50,7 @@ func file(old, name string) (n uint64, torn int64, err error) {
 		return 0, 0, err
 	}
 	now := time.Time{}
-	w, err := trak.OpenWriter(name, r.schema, &trak.Options{Now: func() time.Time { return now }})
+	w, err := trak.OpenWriter(name, r.schema, &trak.Options{Now: func() time.Time { return now }, Sync: true}) // synced once, when the Bulk ends
 	if err != nil {
 		return 0, 0, err
 	}
