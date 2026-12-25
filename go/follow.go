@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -21,19 +23,29 @@ func (f *File) Refresh() (bool, error) {
 	}
 	f.refreshing.Lock()
 	defer f.refreshing.Unlock()
-	st, err := f.fh.Stat()
-	if err != nil {
-		return false, err
-	}
 	before := f.Version()
-	if st.Size() <= f.Size() {
-		f.mu.Lock()
-		f.seen = st.Size() // a writer may have cut off a torn append
-		f.mu.Unlock()
-		return false, nil
-	}
-	if err := f.advance(st.Size()); err != nil {
-		return false, err
+	for try := 1; ; try++ {
+		st, err := f.fh.Stat()
+		if err != nil {
+			return false, err
+		}
+		if sizeRead != nil {
+			sizeRead(f.fh.Name())
+		}
+		if st.Size() <= f.Size() {
+			f.mu.Lock()
+			f.seen = st.Size() // a writer may have cut off a torn append
+			f.mu.Unlock()
+			return false, nil
+		}
+		err = f.advance(st.Size())
+		if errors.Is(err, io.ErrUnexpectedEOF) && try < shrinkTries {
+			continue // a writer cut off a torn append meanwhile
+		}
+		if err != nil {
+			return false, err
+		}
+		break
 	}
 	if f.Version() == before {
 		return false, nil

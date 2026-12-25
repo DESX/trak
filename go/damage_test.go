@@ -437,3 +437,45 @@ func TestRefusedSchemaChangesNothing(t *testing.T) {
 		t.Errorf("the file has %d bytes, it had %d", len(got), len(b))
 	}
 }
+
+// A writer that cuts off a torn append while Open or Refresh reads the file, after
+// they read its size, makes them read it again, not fail.
+func TestCutWhileRead(t *testing.T) {
+	name := temp(t)
+	w := create(t, name, countSchema, 0)
+	for i := range 20 {
+		app(t, w, "a", i)
+	}
+	w.Close()
+	whole, _ := os.ReadFile(name)
+	torn := append(append([]byte{}, whole...), "a: 99\n==[ a.20 21 202"...)
+	cut := func(string) { os.WriteFile(name, whole, 0o644) } // as OpenWriter does
+	defer func() { sizeRead = nil }()
+
+	os.WriteFile(name, torn, 0o644)
+	sizeRead = cut
+	f, err := Open(name)
+	sizeRead = nil
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer f.Close()
+	if f.Version() != 20 {
+		t.Errorf("Open: version %d", f.Version())
+	}
+
+	w = create(t, name, "", 0)
+	app(t, w, "a", 20)
+	w.Close()
+	b, _ := os.ReadFile(name)
+	whole = b
+	os.WriteFile(name, append(append([]byte{}, b...), "a: 99\n==[ a.21 22 202"...), 0o644)
+	sizeRead = cut
+	if _, err := f.Refresh(); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	sizeRead = nil
+	if f.Version() != 21 {
+		t.Errorf("Refresh: version %d", f.Version())
+	}
+}

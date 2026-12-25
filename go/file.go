@@ -122,19 +122,35 @@ func Open(name string) (*File, error) {
 	if err != nil {
 		return nil, err
 	}
-	size, err := fh.Seek(0, io.SeekEnd)
-	if err != nil {
-		fh.Close()
-		return nil, err
+	for try := 1; ; try++ {
+		size, err := fh.Seek(0, io.SeekEnd)
+		if err != nil {
+			fh.Close()
+			return nil, err
+		}
+		if sizeRead != nil {
+			sizeRead(name)
+		}
+		f, err := NewFile(fh, size)
+		if errors.Is(err, io.ErrUnexpectedEOF) && try < shrinkTries {
+			continue // a writer cut off a torn append meanwhile
+		}
+		if err != nil {
+			fh.Close()
+			return nil, err
+		}
+		f.fh = fh
+		return f, nil
 	}
-	f, err := NewFile(fh, size)
-	if err != nil {
-		fh.Close()
-		return nil, err
-	}
-	f.fh = fh
-	return f, nil
 }
+
+// shrinkTries is how many times Open and Refresh read a file whose size went down
+// while they read it, as when a writer cuts off a torn append: each time is after a
+// cut, and a writer cuts once, when it opens the file.
+const shrinkTries = 5
+
+// sizeRead, for tests, is called after Open or Refresh reads a file's size.
+var sizeRead func(name string)
 
 func newFile(r io.ReaderAt) *File {
 	return &File{r: r, wake: make(chan struct{}),

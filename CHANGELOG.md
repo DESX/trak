@@ -23,6 +23,11 @@ Nothing that worked in 2.0.0 stops working.
 - `Bulk`'s docs say that every append made while it runs, from any goroutine, is held
   in memory until it returns, also with `Options.Sync`: before, an `Append` beside a
   `Bulk` returned a version that a crash could lose.
+- `Open` and `Refresh` read a file again when a writer cut off a torn append while they
+  read it, instead of failing with "unexpected EOF", which made `Wait` and a
+  subscription stop (crash tests: 146 such errors in 15 s, now none).
+- `trak convert`, and the copies `trak serve` makes of 1.2 files, are synced once
+  written, so a power loss leaves no empty or short copy.
 - INTERFACE.md and SPEC §7 say what a crash leaves: a process crash loses no append
   that returned, `Sync` or not; a power loss, with `Sync`, may spoil only the append
   being written; without `Sync` it may lose any page written in the last seconds, also
