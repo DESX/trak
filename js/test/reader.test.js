@@ -292,3 +292,16 @@ test("a finished record whose LF and the 9 MB after it are zeroed is damage, not
   assert.equal(f.version, 250);
   assert.ok(await f.damage(), "the record of version 251 is lost, and damage() says nothing");
 });
+
+test("a file that ends in a whole line over 8 MiB, which starts like a record's, isn't torn", { timeout: 60_000 }, async () => {
+  const head = counts(60);
+  const text = new TextDecoder().decode(head);
+  const at = text.indexOf("==[ a.49 ") + "==[ a.49 50 2026".length;
+  const tail = new TextEncoder().encode("AB\n");
+  const b = new Uint8Array(at + (9 << 20) + tail.length);
+  b.set(head.subarray(0, at));
+  b.set(tail, b.length - tail.length);
+  const f = await TrakFile.open(new BytesSource(b));
+  assert.equal(f.version, 49);
+  assert.ok(await f.damage(), "a file that ends in a whole line counts as torn");
+});

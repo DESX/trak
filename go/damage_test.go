@@ -498,3 +498,32 @@ func TestZeroedAfterRecord(t *testing.T) {
 	f.Close()
 	refused(t, name)
 }
+
+// A file that ends in a whole line is not torn, however long that line is: here the
+// last record's line keeps its first bytes, then 9 MiB of zeros, then an LF.
+func TestLongWholeLastLine(t *testing.T) {
+	name := temp(t)
+	w := create(t, name, countSchema, 1<<30)
+	for i := 0; i < 50; i++ {
+		app(t, w, "t", strings.Repeat("some text\n", 20))
+	}
+	w.Close()
+	b, _ := os.ReadFile(name)
+	at := bytes.LastIndex(b, []byte("\n==[ t.49 50 2")) + 1
+	if at == 0 {
+		t.Fatal("no line of version 50")
+	}
+	keep := len("==[ t.49 50 2026")
+	b = append(b[:at+keep:at+keep], make([]byte, 9<<20)...)
+	b = append(b, "AB\n"...)
+	os.WriteFile(name, b, 0o644)
+	f, err := Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Damage() == nil {
+		t.Errorf("a file of %d bytes that ends in a whole line counts as torn", len(b))
+	}
+	f.Close()
+	refused(t, name)
+}

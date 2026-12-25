@@ -1060,6 +1060,7 @@ func (f *File) damageIn(piece int) error {
 	// that go on are passed over: if the group never ends, it is torn, and cut
 	// off whole; if a line ends it, that line is what is wrong.
 	next, version := from, f.st.version()
+	long, head := false, false // in a line held in part; its start is like a record's
 	for {
 		line, start, part, err := tail.next()
 		if err != nil {
@@ -1073,11 +1074,21 @@ func (f *File) damageIn(piece int) error {
 			if hasRemains(line, version) {
 				return formatErr(next, "the file is damaged here: a record follows at byte %d", start)
 			}
+			if !long {
+				long, head = true, isLineStart(line[max(recordIn(line), 0):])
+			}
 			continue
 		}
 		n := len(line)
 		end := start + int64(n)
-		if line[n-1] == '\n' {
+		if long {
+			// The rest of a line too long for a record. The file may end in it: then
+			// it ends in a whole line, and isn't torn.
+			if line[n-1] == '\n' && end == f.seen && head {
+				return formatErr(next, "the file is damaged here: the last line, which ends whole, is %d bytes long", end-next)
+			}
+			long = false
+		} else if line[n-1] == '\n' {
 			// A record can also stand behind other bytes on its line: one without a
 			// body, when the LF before it is damaged.
 			i := max(recordIn(line), 0)

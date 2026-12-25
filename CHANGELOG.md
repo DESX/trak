@@ -13,7 +13,8 @@ is separate since trak 2.0.
 
 - `File.Damage` and the JS `damage()` read what follows the last record in pieces, with
   one buffer. A line longer than 8 MiB is looked at for what is left of a record before
-  all but its last 4 MiB are let go. A tail of 80 MB
+  all but its last 4 MiB are let go, and a file that ends in such a line, whole and
+  starting like a record's line, is damaged, not torn: a writer never cuts it. A tail of 80 MB
   without LF made Go allocate 80 MB at once; now 31 MB in all, and no more for a longer
   one (DECISIONS E44). `trak serve` keeps each file's description until it changes, so
   listing a folder doesn't look for damage each time.
@@ -23,7 +24,9 @@ is separate since trak 2.0.
   makes the copies again. Servers sharing a cache each convert in a folder of their own.
   A copy is opened and deleted under one lock, so a request never gets one that is gone.
   A server deletes only copies older than its own, and makes its copy again if it is
-  deleted. What a conversion left when its server stopped is removed while servers run.
+  deleted, or uses the copy another server made. What a conversion left when its
+  server stopped is removed while servers run; a conversion at work, even one only
+  reading, keeps its folder.
   The listing keeps no error that may pass, nor the description of a file's old state.
 - The browser test fails when no browser starts, where it cancelled its tests and passed.
 
