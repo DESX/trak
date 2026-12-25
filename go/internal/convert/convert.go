@@ -22,6 +22,11 @@ type Result struct {
 	Torn    int64  // bytes of an unfinished append at the end of the old file, left out
 }
 
+// Version names what File makes. Change it whenever File writes something else for
+// the same 1.2 file, so that copies kept by an earlier one, as trak serve keeps them,
+// are made again.
+const Version = 1
+
 // File converts the 1.2 file old to a new file. It refuses a file that is damaged
 // before its end, rather than leave out the appends after the damage.
 func File(old, name string) (Result, error) {

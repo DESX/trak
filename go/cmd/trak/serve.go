@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	trak "github.com/desx/trak/go"
@@ -42,6 +43,9 @@ type server struct {
 	root string // absolute, symlinks resolved
 	ui   http.Handler
 	old  *converted
+
+	mu    sync.Mutex
+	descs map[string][2]string // a file's path, size and time → its description or problem
 }
 
 // newServer serves root, keeping 2.0 copies of its 1.2 files in cache, by
@@ -74,7 +78,7 @@ func newServerFS(root string, ui fs.FS, cache string) (*server, error) {
 		cache = filepath.Join(cache, "trak", "converted")
 	}
 	old := newConverted(cache)
-	return &server{root: real, ui: http.FileServer(http.FS(ui)), old: old}, nil
+	return &server{root: real, ui: http.FileServer(http.FS(ui)), old: old, descs: map[string][2]string{}}, nil
 }
 
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -177,7 +181,7 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 			out.Dirs = append(out.Dirs, name)
 		case info.Mode().IsRegular() && strings.HasSuffix(name, ".trak"):
 			e := fileEntry{Name: name, Size: info.Size(), Modified: info.ModTime().UTC().Format(time.RFC3339)}
-			e.Desc, e.Error = s.describe(real)
+			e.Desc, e.Error = s.describeOnce(real, info)
 			out.Files = append(out.Files, e)
 		}
 	}
@@ -188,31 +192,64 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(out)
 }
 
-// describe returns a file's description from its schema.
-func (s *server) describe(name string) (desc, problem string) {
-	if isOld(name) {
-		copy, msg, failed := s.old.copyOf(name) // starts the conversion, so it is ready sooner
-		if failed {
-			return "", msg
-		}
-		if copy == "" {
-			return msg, ""
-		}
-		name = copy
+// describeOnce is describe, kept for the file as it is: finding damage reads what
+// follows the last record, which may be most of a large damaged file.
+func (s *server) describeOnce(name string, info os.FileInfo) (desc, problem string) {
+	key := fmt.Sprintf("%s\x00%d\x00%d", name, info.Size(), info.ModTime().UnixNano())
+	s.mu.Lock()
+	d, ok := s.descs[key]
+	s.mu.Unlock()
+	if ok {
+		return d[0], d[1]
 	}
-	f, err := trak.Open(name)
-	if err != nil {
-		return "", err.Error()
+	desc, problem, final := s.describe(name)
+	if !final {
+		return desc, problem // a 1.2 file's copy isn't ready yet
+	}
+	s.mu.Lock()
+	if len(s.descs) > 4096 {
+		s.descs = map[string][2]string{}
+	}
+	s.descs[key] = [2]string{desc, problem}
+	s.mu.Unlock()
+	return desc, problem
+}
+
+// describe returns a file's description from its schema, and whether that is final:
+// it isn't while a 1.2 file's copy is being made.
+func (s *server) describe(name string) (desc, problem string, final bool) {
+	var f *trak.File
+	if isOld(name) {
+		c, msg, failed := s.old.open(name) // starts the conversion, so it is ready sooner
+		switch {
+		case failed:
+			return "", msg, true
+		case c == nil:
+			return msg, "", false
+		}
+		defer c.Close()
+		st, err := c.Stat()
+		if err != nil {
+			return "", err.Error(), false
+		}
+		if f, err = trak.NewFile(c, st.Size()); err != nil {
+			return "", err.Error(), true
+		}
+	} else {
+		var err error
+		if f, err = trak.Open(name); err != nil {
+			return "", err.Error(), true
+		}
 	}
 	defer f.Close()
 	if d := f.Damage(); d != nil {
-		return "", "damaged, so only the part before the damage is shown: " + d.Error()
+		return "", "damaged, so only the part before the damage is shown: " + d.Error(), true
 	}
 	sc := f.Schema()
 	if sc.Desc != "" {
-		return sc.Desc, ""
+		return sc.Desc, "", true
 	}
-	return sc.Root.Desc, ""
+	return sc.Root.Desc, "", true
 }
 
 // open opens a .trak file under the root, or answers not found and returns nil.
@@ -222,21 +259,21 @@ func (s *server) open(w http.ResponseWriter, r *http.Request, rel string) (*os.F
 		http.NotFound(w, r)
 		return nil, nil
 	}
+	var f *os.File
 	if isOld(real) {
-		copy, msg, failed := s.old.copyOf(real)
-		if failed {
+		var msg string
+		var failed bool
+		f, msg, failed = s.old.open(real)
+		switch {
+		case failed:
 			http.Error(w, msg, http.StatusUnprocessableEntity)
 			return nil, nil
-		}
-		if copy == "" {
+		case f == nil:
 			w.Header().Set("Retry-After", "30")
 			http.Error(w, msg, http.StatusServiceUnavailable)
 			return nil, nil
 		}
-		real = copy
-	}
-	f, err := os.Open(real)
-	if err != nil {
+	} else if f, err = os.Open(real); err != nil {
 		http.NotFound(w, r)
 		return nil, nil
 	}

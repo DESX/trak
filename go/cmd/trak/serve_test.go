@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/desx/trak/go/internal/convert"
 )
 
 // lockedBuffer is a bytes.Buffer safe to read while serve writes to it.
@@ -329,5 +332,90 @@ func TestServeDamaged(t *testing.T) {
 		if !strings.Contains(f.Error, "damaged") {
 			t.Errorf("%s is listed with desc %q, error %q", f.Name, f.Desc, f.Error)
 		}
+	}
+}
+
+// A conversion that fails for a reason outside the file, here a cache it can't
+// write to, is tried again; one the file makes fail is not.
+func TestServeOldRetry(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("needs a folder this user can't write to")
+	}
+	dir := t.TempDir()
+	old, err := os.ReadFile(filepath.Join("..", "..", "internal", "convert", "testdata", "001-ci.trak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "old.trak"), old, 0o644)
+	cache := filepath.Join(t.TempDir(), "cache")
+	os.Mkdir(cache, 0o500)
+	s, _ := newServer(dir, cache)
+	s.old.retry = time.Hour
+	defer s.old.busy.Wait()
+	status := func() (int, string) {
+		t.Helper()
+		for i := 0; i < 500; i++ {
+			res := fetch(t, s, "GET", "/viewer/api/read?path=old.trak&r=", nil)
+			body, _ := io.ReadAll(res.Body)
+			if res.StatusCode != http.StatusServiceUnavailable || strings.Contains(string(body), "failed for now") {
+				return res.StatusCode, string(body)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("no answer")
+		return 0, ""
+	}
+	if code, body := status(); code != http.StatusServiceUnavailable {
+		t.Errorf("with a cache it can't write to: %d %s", code, body)
+	}
+	os.Chmod(cache, 0o700)
+	s.old.mu.Lock()
+	for _, j := range s.old.jobs {
+		j.again = time.Now() // as if the hour had passed
+	}
+	s.old.mu.Unlock()
+	if code, body := status(); code != 200 {
+		t.Errorf("once it can: %d %s", code, body)
+	}
+	s.old.busy.Wait()
+	copies, _ := filepath.Glob(filepath.Join(cache, "*"))
+	if len(copies) != 1 || !strings.Contains(filepath.Base(copies[0]), fmt.Sprintf("-v%d-", convert.Version)) {
+		t.Errorf("the cache holds %v: one copy, named with the converter's version", copies)
+	}
+}
+
+// Two servers sharing a cache each make their copy apart, and both serve it whole.
+func TestServeOldShared(t *testing.T) {
+	dir := t.TempDir()
+	old, err := os.ReadFile(filepath.Join("..", "..", "internal", "convert", "testdata", "001-ci.trak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "old.trak"), old, 0o644)
+	cache := t.TempDir()
+	var bodies [2][]byte
+	var wg sync.WaitGroup
+	for i := range bodies {
+		s, _ := newServer(dir, cache)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer s.old.busy.Wait()
+			for k := 0; k < 500; k++ {
+				res := fetch(t, s, "GET", "/viewer/files/old.trak", nil)
+				if res.StatusCode == 200 {
+					bodies[i], _ = io.ReadAll(res.Body)
+					return
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		}()
+	}
+	wg.Wait()
+	if !bytes.HasPrefix(bodies[0], []byte("trak 2.")) || !bytes.Equal(bodies[0], bodies[1]) {
+		t.Errorf("the servers sent %d and %d bytes", len(bodies[0]), len(bodies[1]))
+	}
+	if left, _ := filepath.Glob(filepath.Join(cache, "*.part-*")); len(left) != 0 {
+		t.Errorf("left behind: %v", left)
 	}
 }

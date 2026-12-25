@@ -9,6 +9,20 @@ is separate since trak 2.0.
 
 ## [Unreleased]
 
+### Fixed
+
+- `File.Damage` and the JS `damage()` read what follows the last record in pieces, with
+  one buffer, and keep at most the last 4 MiB of a line longer than 8 MiB. A tail of 80 MB
+  without LF made Go allocate 80 MB at once; now 31 MB in all, and no more for a longer
+  one (DECISIONS E44). `trak serve` keeps each file's description until it changes, so
+  listing a folder doesn't look for damage each time.
+- `trak serve`, on 1.2 files: a conversion that fails for a reason outside the file, such
+  as a full disk, is tried again after 30 s, and the viewer keeps waiting; only a damaged
+  file gets the refusal. The converter's version is part of a copy's name, so a newer one
+  makes the copies again. Servers sharing a cache each convert in a folder of their own.
+  A copy is opened and deleted under one lock, so a request never gets one that is gone.
+- The browser test fails when no browser starts, where it cancelled its tests and passed.
+
 ## [2.0.0] - 2026-12-24
 
 The JS reader and the viewer are 2.0.0. The Go module keeps its path,
