@@ -192,11 +192,17 @@ func spoil(rng *rand.Rand, whole []byte, units []unit) (b []byte, keep int, did 
 
 // TestRandomDamage spoils files anywhere. A writer must then refuse the file, or
 // keep every record that is whole; and no reader may panic, also while the file
-// grows under it. TRAK_DAMAGE sets how many files each part spoils.
+// grows under it. TRAK_DAMAGE sets how many files each part spoils, and TRAK_SEED a
+// seed, so that a run on another seed finds what the default one doesn't; a failure
+// names its seed.
 func TestRandomDamage(t *testing.T) {
 	rounds := 60
 	if n, err := strconv.Atoi(os.Getenv("TRAK_DAMAGE")); err == nil {
 		rounds = n
+	}
+	var seed uint64
+	if v, err := strconv.ParseUint(os.Getenv("TRAK_SEED"), 10, 64); err == nil {
+		seed = v
 	}
 	for part := range 8 {
 		t.Run(strconv.Itoa(part), func(t *testing.T) {
@@ -204,11 +210,11 @@ func TestRandomDamage(t *testing.T) {
 			dir := t.TempDir()
 			took := 0
 			for i := range rounds {
-				rng := rand.New(rand.NewPCG(uint64(part), uint64(i)))
+				rng := rand.New(rand.NewPCG(seed<<8|uint64(part), uint64(i)))
 				whole, units, schema := randomFile(t, rng, filepath.Join(dir, "whole"))
 				for j := range 8 {
 					b, keep, did := spoil(rng, whole, units)
-					what := fmt.Sprintf("part %d, file %d.%d: %s", part, i, j, did)
+					what := fmt.Sprintf("TRAK_SEED=%d, part %d, file %d.%d: %s", seed, part, i, j, did)
 					if spoiled(t, what, filepath.Join(dir, "x"), b, keep, []string{"", schema}[j%2]) {
 						took++
 					}
