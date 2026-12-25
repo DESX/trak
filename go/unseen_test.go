@@ -104,6 +104,12 @@ func TestBulkIndexWriteFailureStopsTheWriter(t *testing.T) {
 	if !hit {
 		t.Fatalf("the test didn't make an index line fail: %v", err)
 	}
+	if b, _ := os.ReadFile(name); bytes.Contains(b, []byte("t: after\n")) {
+		t.Error("an append that was refused is in the file")
+	}
+	if err := Check(name, nil); err != nil {
+		t.Errorf("the file it leaves: %v", err)
+	}
 }
 
 // w27: a group can't be used after Together returns.
@@ -127,10 +133,18 @@ func TestGroupIsOverAfterTogether(t *testing.T) {
 
 // w9: a time readers refuse is not written.
 func TestYear10000IsNotWritten(t *testing.T) {
-	w := create(t, temp(t), countSchema, 1<<30)
-	if _, err := w.AppendAt("a", 1, time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)); err == nil {
-		t.Error("an append in the year 10000 was written")
+	name := temp(t)
+	w := create(t, name, countSchema, 1<<30)
+	app(t, w, "a", 0)
+	was, _ := os.ReadFile(name)
+	var v *ValueError
+	if _, err := w.AppendAt("a", 1, time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)); !errors.As(err, &v) {
+		t.Errorf("an append in the year 10000: %v, want a ValueError", err)
 	}
+	if b, _ := os.ReadFile(name); !bytes.Equal(b, was) {
+		t.Errorf("it wrote %q", b[len(was):])
+	}
+	app(t, w, "a", 2) // the writer goes on
 }
 
 // w33: num has no leading zeros (SPEC §2).
