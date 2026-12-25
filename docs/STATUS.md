@@ -1,6 +1,6 @@
 # Status
 
-trak on branch `plateau-1`, updated 2026-12-24. `main` is trak 1.2; this branch is 2.0, untagged. The plan is Bittle's `docs/PLAN.md`, sections 2 and 8. [ASSESSMENT.md](ASSESSMENT.md) is how trak 1.2 stood before.
+trak 2.0.0, on `main` and `plateau-1`, updated 2026-12-24, with no tag: the Go module is taken by commit. The plan is Bittle's `docs/PLAN.md`, sections 2 and 8. [ASSESSMENT.md](ASSESSMENT.md) is how trak 1.2 stood before.
 
 **The format is now trak 2.0,** in the spec, the Go library, the JS reader and the viewer together. 1.2 files go through `trak convert`.
 
@@ -37,6 +37,8 @@ Bittle's `docs/NEEDS.md` says nothing blocks it, and lists five wishes. All five
 ## Run on 2026-12-24, and passed
 
 - **The viewer on trak 1.2 files** (E37): `trak serve` over the deployed viewer's two 1.2 files (4.5 and 5.3 GB) converted both in the background, the delta file in 4.4 minutes, and answered 503 until each was ready. In headless Chromium each then opened in 0.7 to 0.8 s, with 3,280,851 versions and 334 sessions, and no page errors. The browser test now opens a 1.2 vector too.
+- **Converting the two 5 GB 1.2 files, compared version by version** (copies, after the review fixes): both became 3,280,851 appends, in 2.5 and 1.9 minutes. At 2,520 sampled versions of each, among them the first and last six and those around index lines, a comparer read the 1.2 file with the 1.2 reader and the copy with this one: the append of the version (its path, time, and that it wrote that item), every root value, the length of every list, and the leaves of sampled items four levels down. No difference in 2.3 million leaves of each file. The two copies are the same after their schemas but for where index lines fall, since one schema comment is 65 bytes longer.
+- **Damage, Go against JS:** 400 copies of a file with groups, a second schema and text that looks like records, spoiled at random. The JS reader shows the same version as the Go one on every copy, and reports damage on the same 221, also when it reads in 5-byte pieces.
 - **For a long-running host** (Bittle in production): a writer making 3 million appends over 2,000 lists with a reader following stays at about 80 MB, where it grew past 1.3 GB (E36). 80 SIGKILLs of a writer in the middle of groups, half with fsync on: every group whole or absent, nothing lost, `check` clean after the next writer opened the file. A full disk, made with a file-size limit: the failing append leaves nothing, the writer goes on once there is room, `check` is clean.
 - **Bittle's start-up at scale:** a replica of its host's `load` on 50 sessions and 108,000 turns read 756,000 items in 5.7 s; reading only the last items and, with `List.After`, what came after the last prompt, 1.5 s.
 - **CI now runs for this branch.** All 13 jobs passed: Go stable and oldstable on Linux, macOS and Windows (vet, tests, `-race` except on Windows, staticcheck, 60 s of fuzzing, `check` of a 200 MB generated file), JavaScript on Node 18, 20 and 22 and on macOS and Windows, and the viewer's test in headless Chromium.

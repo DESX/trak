@@ -151,3 +151,115 @@ test("nextChange skips what the index says didn't change, and agrees with a scan
     }
   }
 });
+
+test("a slow read from before a refresh doesn't put the old end of the file back", async () => {
+  const full = new Uint8Array(300).fill(65);
+  let size = 100;
+  const held = [];
+  const source = {
+    get size() {
+      return size;
+    },
+    readRanges: (ranges) => {
+      const parts = ranges.map(([o, n]) => full.slice(o, Math.min(o + n, size)));
+      return new Promise((ok) => held.push(() => ok(parts)));
+    },
+  };
+  // A request goes out some turns of the event loop later, not some time later.
+  const request = async () => {
+    for (let i = 0; !held.length; i++) {
+      assert.ok(i < 1000, "no request goes out");
+      await new Promise((ok) => setImmediate(ok));
+    }
+  };
+  const blocks = new Blocks(source, { blockSize: 64 });
+  const before = blocks.read(0, 100);
+  await request();
+  assert.equal(held.length, 1);
+  size = 300; // the file grows while the request is under way
+  blocks.invalidateFrom(100);
+  blocks.size = 300;
+  held.shift()();
+  assert.equal((await before).length, 100);
+  const after = blocks.read(64, 64);
+  await request(); // the old end is not in the cache
+  held.shift()();
+  assert.deepEqual([...(await after)], Array(64).fill(65));
+  assert.equal(held.length, 0);
+  await blocks.read(0, 64); // the block before the old end is still cached
+});
+
+/** A file of n appends to a list of numbers, as the Go writer makes it, one second apart. */
+function counts(n) {
+  let s = "trak 2.0\nroot r {\n  a: list(num),\n}\n##[ schema ]##bBA\n";
+  const t0 = Date.UTC(2026, 0, 2, 3, 4, 5);
+  for (let i = 0; i < n; i++) {
+    const body = `a: ${i}\n`;
+    const stamp = new Date(t0 + (i + 1) * 1000).toISOString().replace(/[-:]/g, "");
+    s += `${body}==[ a.${i} ${i + 1} ${stamp} ]==${encodeVLQ(body.length)}${encodeVLQ(String(i).length)}\n`;
+  }
+  return new TextEncoder().encode(s);
+}
+
+test("a damaged file shows what comes before the damage, says so, and opens in linear time", async () => {
+  const whole = counts(3000);
+  const text = new TextDecoder().decode(whole);
+  const line = text.indexOf("==[ a.100 101 ");
+  const last = text.lastIndexOf("==[ ");
+  for (const [what, at, version] of [
+    ["mark", line, 100],
+    ["path", line + 4, 100],
+    ["version", line + 11, 100],
+    ["time", line + 16, 100],
+    ["end", text.indexOf("\n", line), 100],
+    ["last", text.indexOf("]", last), 2999], // a whole line isn't torn
+  ]) {
+    const b = whole.slice();
+    b[at] = 126; // ~
+    const t0 = performance.now();
+    const f = await TrakFile.open(new BytesSource(b));
+    const ms = performance.now() - t0;
+    assert.equal(f.version, version, what);
+    assert.ok(ms < 1500, `${what}: opening took ${ms.toFixed(0)} ms`);
+    const d = await f.damage();
+    assert.ok(d, `${what}: no damage reported`);
+    assert.equal(String(await f.damage(7)), String(d), `${what}: read in small pieces`);
+    assert.equal((await f.get("a")).length, version, what);
+  }
+  // A whole file, and one torn in its last append, aren't damaged.
+  for (const b of [whole, whole.subarray(0, last + 9), whole.subarray(0, text.lastIndexOf("a: 2999"))]) {
+    const f = await TrakFile.open(new BytesSource(b));
+    assert.equal(await f.damage(), null);
+    assert.equal(await f.damage(7), null);
+    assert.ok(f.version >= 2998);
+  }
+});
+// Opening looks for the last record from the end back. What it has to pass over
+// costs one walk, not one for each record.
+const stamp = "20261113T090000.000Z";
+const schemaText = "root r { a: list(num), t: list(text) }\n";
+const head = `trak 2.0\n${schemaText}##[ schema ]##${encodeVLQ(schemaText.length)}A\n`;
+const line = (i, open = "==[") => `a: 1\n${open} a.${i} ${i + 1} ${stamp} ]==FB\n`;
+const lines = (from, to, open) => Array.from({ length: to - from }, (_, i) => line(from + i, open)).join("");
+
+for (const [what, text, version] of [
+  ["records after damage", `${head}${lines(0, 10)}${line(10).replace("==[", "~=[")}${lines(11, 20_000)}`, 10],
+  ["an unfinished group", `${head}${lines(0, 10)}${lines(10, 100_000, "=&[")}`, 10],
+  ["a torn text of lines like records", `${head}${lines(0, 10)}--[ t ]--\n${`==[ a.1 2 ${stamp} ]==PG\n`.repeat(100_000)}and th`, 10],
+  ["whole records", `${head}${lines(0, 20_000)}`, 20_000],
+]) {
+  test(`opening a file with ${what} takes one walk`, { timeout: 20_000 }, async () => {
+    const src = new BytesSource(new TextEncoder().encode(text));
+    let reads = 0;
+    const readRanges = src.readRanges.bind(src);
+    src.readRanges = (r) => {
+      reads++;
+      return readRanges(r);
+    };
+    const t0 = performance.now();
+    const f = await TrakFile.open(src);
+    assert.equal(f.version, version);
+    assert.ok(performance.now() - t0 < 5000, `it took ${Math.round(performance.now() - t0)} ms`);
+    assert.ok(reads < 2000, `${reads} requests`);
+  });
+}

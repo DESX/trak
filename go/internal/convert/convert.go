@@ -16,32 +16,43 @@ import (
 	trak "github.com/desx/trak/go"
 )
 
-// File converts the 1.2 file old to a new file. It returns the number of
-// appends written.
-func File(old, name string) (uint64, error) {
+// Result says what a conversion did.
+type Result struct {
+	Appends uint64 // written to the new file
+	Torn    int64  // bytes of an unfinished append at the end of the old file, left out
+}
+
+// File converts the 1.2 file old to a new file. It refuses a file that is damaged
+// before its end, rather than leave out the appends after the damage.
+func File(old, name string) (Result, error) {
+	n, torn, err := file(old, name)
+	return Result{n, torn}, err
+}
+
+func file(old, name string) (n uint64, torn int64, err error) {
 	in, err := os.Open(old)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer in.Close()
 	st, err := in.Stat()
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	if _, err := os.Stat(name); err == nil {
-		return 0, fmt.Errorf("%s exists", name)
+		return 0, 0, fmt.Errorf("%s exists", name)
 	}
 	r := &reader{in: &blocks{in: in, size: st.Size()}, size: st.Size()}
 	if err := r.header(); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	if err := r.walk(); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	now := time.Time{}
 	w, err := trak.OpenWriter(name, r.schema, &trak.Options{Now: func() time.Time { return now }})
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	err = w.Bulk(func() error {
 		for i := len(r.ends) - 1; i >= 0; i-- {
@@ -51,14 +62,14 @@ func File(old, name string) (uint64, error) {
 		}
 		return nil
 	})
-	n := w.Version()
+	n = w.Version()
 	if cerr := w.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		os.Remove(name)
 	}
-	return n, err
+	return n, r.size - r.ends[0], err
 }
 
 // blocks reads a file in large blocks and keeps the last two, so walking a
@@ -177,43 +188,79 @@ func (r *reader) read(off, n int64) ([]byte, error) {
 	return b, nil
 }
 
-// walk finds where every append ends, from the last back, skipping a torn tail.
+// walk finds where every append ends, from the last back. It skips a torn append at
+// the end, and refuses a file with whole appends after the last one that follows
+// from the start: those would be lost.
 func (r *reader) walk() error {
-	for end := r.size; end > r.start; {
-		// The last line that ends at or before end.
-		lo := max(end-64<<10, r.start)
-		b, err := r.read(lo, end-lo)
+	dead := map[int64]bool{}
+	var after *footer // the skipped append with the latest version
+	chunk := int64(blockSize)
+	for hi := r.size; hi > r.start; {
+		lo := max(hi-chunk, r.start)
+		b, err := r.read(lo, hi-lo)
 		if err != nil {
 			return err
 		}
-		i := bytes.LastIndexByte(b, '\n')
-		if i < 0 {
-			end = lo
+		e := bytes.LastIndexByte(b, '\n') + 1
+		if e == 0 {
+			hi = lo
 			continue
 		}
-		end = lo + int64(i) + 1
-		if r.chain(end) {
-			return nil
+		for e > 0 {
+			s := bytes.LastIndexByte(b[:e-1], '\n') + 1
+			if s == 0 && lo > r.start {
+				break // the line may start before this piece
+			}
+			end := lo + int64(e)
+			if bytes.HasPrefix(b[s:e], []byte("==[ ")) {
+				f, err := r.parse(b[s:e], end)
+				switch {
+				case err != nil && end == r.size:
+					return fmt.Errorf("the last append is damaged: %w", err) // a whole line isn't torn
+				case err != nil:
+				case !dead[end] && r.chain(end, dead):
+					if after != nil && after.version > f.version {
+						return fmt.Errorf("the file is damaged at byte %d, after version %d: version %d follows at byte %d", end, f.version, after.version, after.start)
+					}
+					return nil
+				case after == nil || f.version > after.version:
+					after = f
+				}
+			}
+			e = s
 		}
-		end--
+		if e == len(b) && lo > r.start {
+			chunk *= 4 // one line fills the piece
+			continue
+		}
+		hi = lo + int64(e)
+	}
+	if after != nil {
+		return fmt.Errorf("the file is damaged near its start: version %d is at byte %d, and nothing leads to it", after.version, after.start)
 	}
 	return fmt.Errorf("no appends found")
 }
 
 // chain follows the appends back from end, and reports whether they reach the
-// schema.
-func (r *reader) chain(end int64) bool {
+// schema. If they don't, it adds their ends to dead: no chain through them does.
+func (r *reader) chain(end int64, dead map[int64]bool) bool {
 	r.ends = r.ends[:0]
 	var after uint64
-	for end > r.start {
+	for end > r.start && !dead[end] {
 		f, err := r.footer(end)
 		if err != nil || after != 0 && f.version != after-1 {
-			return false
+			break
 		}
 		r.ends = append(r.ends, end)
 		after, end = f.version, f.body
 	}
-	return end == r.start && after == 1
+	if end == r.start && after == 1 {
+		return true
+	}
+	for _, e := range r.ends {
+		dead[e] = true
+	}
+	return false
 }
 
 func (r *reader) footer(end int64) (*footer, error) {

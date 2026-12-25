@@ -108,3 +108,12 @@ func TestAppendStampMatchesTimeFormat(t *testing.T) {
 		}
 	}
 }
+
+// A damaged index line can give any count.
+func TestLevelsOfAnyCount(t *testing.T) {
+	for c, want := range map[uint64]int{2: 1, 16: 1, 17: 2, 256: 2, 257: 3, 1 << 60: 15, 1<<60 + 1: 16, 1<<63 - 1: 16} {
+		if h := levels(c); h != want {
+			t.Errorf("%d items: %d levels, want %d", c, h, want)
+		}
+	}
+}

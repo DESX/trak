@@ -49,12 +49,13 @@ func isOld(name string) bool {
 }
 
 // copyOf returns the path of a 2.0 copy of the 1.2 file at src, starting its
-// conversion when there is none for the file as it is now. With no copy ready
-// yet it returns "" and a message to show.
-func (c *converted) copyOf(src string) (string, string) {
+// conversion when there is none for the file as it is now. With no copy it returns
+// "" and a message to show, and failed is true if the conversion failed: then it
+// is tried again only once the file changes.
+func (c *converted) copyOf(src string) (copy, msg string, failed bool) {
 	info, err := os.Stat(src)
 	if err != nil {
-		return "", err.Error()
+		return "", err.Error(), true
 	}
 	sum := sha256.Sum256([]byte(src))
 	key := fmt.Sprintf("%s-%d-%d.trak", hex.EncodeToString(sum[:8]), info.Size(), info.ModTime().UnixNano())
@@ -75,11 +76,11 @@ func (c *converted) copyOf(src string) (string, string) {
 	}
 	switch {
 	case j.done != "":
-		return j.done, ""
+		return j.done, "", false
 	case j.err != nil:
-		return "", "converting this trak 1.2 file failed: " + j.err.Error()
+		return "", "this trak 1.2 file can't be shown, because it can't be converted to 2.0: " + j.err.Error(), true
 	}
-	return "", "a trak 1.2 file, being converted to 2.0 to be shown: try again in a minute"
+	return "", "a trak 1.2 file, being converted to 2.0 to be shown: try again in a minute", false
 }
 
 // run converts j's file, after any conversion before it.

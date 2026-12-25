@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -119,6 +120,60 @@ func TestTogetherFails(t *testing.T) {
 	}
 	if err := Check(name, nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A write that fails in the middle of a group, as on a full disk, drops the whole
+// group, even if fn passes over the error.
+func TestTogetherWriteFails(t *testing.T) {
+	for _, bulk := range []bool{false, true} {
+		name := temp(t)
+		w := create(t, name, "root r {\n  a: list(text),\n}\n", 1000)
+		app(t, w, "a", "before")
+		full, err := os.Open(name) // read only, so writes fail
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer full.Close()
+		group := func() error {
+			return w.Together(func(g *Group) error {
+				g.Append("a", "one")
+				disk := w.out.fh
+				w.out.fh = full
+				_, err := g.Append("a", strings.Repeat("x", 1<<20)) // held bytes are written at 1 MiB
+				w.out.fh = disk
+				if err == nil {
+					t.Error("the write didn't fail")
+				}
+				if _, err := g.Append("a", "three"); err == nil {
+					t.Error("the group went on")
+				}
+				return nil
+			})
+		}
+		if bulk {
+			err = w.Bulk(func() error {
+				app(t, w, "a", "in the bulk")
+				if group() == nil {
+					t.Error("a group with a failed write was kept")
+				}
+				return nil
+			})
+			if err != nil {
+				t.Error(err)
+			}
+		} else if group() == nil {
+			t.Error("a group with a failed write was kept")
+		}
+		v := w.Version()
+		app(t, w, "a", "after")
+		if want := map[bool]uint64{false: 1, true: 2}[bulk]; v != want {
+			t.Errorf("version %d after the group, want %d", v, want)
+		}
+		w.Close()
+		if err := Check(name, nil); err != nil {
+			t.Error(err)
+		}
 	}
 }
 

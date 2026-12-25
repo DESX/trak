@@ -253,22 +253,83 @@ func (o *Object) leafOf(r *record, f *Field, rel string) Leaf {
 			l.Present, l.off, l.Len = true, r.Start+p.off, p.n
 		} else if p.field.HasDefault {
 			l.setDefault(p.field.Default)
-		} else if f.HasDefault { // it was opt then
-			l.setDefault(f.Default)
+		} else if d, ok := o.v.lateDefault(r, f, full); ok { // it was opt then
+			l.setDefault(d)
 		}
 		return l
 	}
 	// The append was written before the schema had this field, or its object is
 	// absent.
-	for _, g := range r.gone {
-		if strings.HasPrefix(full, g) {
-			return l
-		}
+	if i := strings.LastIndexByte(full, '.'); i > 0 && o.v.absent(r, full[:i]) {
+		return l
 	}
-	if f.HasDefault {
-		l.setDefault(f.Default)
+	if d, ok := o.v.lateDefault(r, f, full); ok {
+		l.setDefault(d)
 	}
 	return l
+}
+
+// absent reports whether the object at rel in the item that r wrote, or an object
+// around it, is an opt one that isn't there: r left it out, or it was new, as an opt,
+// in a schema after r. An object that was new without opt is there, and stays so if it
+// becomes opt later.
+func (v *View) absent(r *record, rel string) bool {
+	for _, g := range r.gone {
+		if strings.HasPrefix(rel+".", g) {
+			return true
+		}
+	}
+	since := v.schemasSince(r.Start)
+	if len(since) == 1 {
+		return false
+	}
+	for i := 0; i <= len(rel); i++ {
+		if i < len(rel) && rel[i] != '.' {
+			continue
+		}
+		for n, at := range since {
+			if f := at.s.Field(r.Path + "." + rel[:i]); f != nil {
+				if n > 0 && f.Optional {
+					return true
+				}
+				break
+			}
+		}
+	}
+	return false
+}
+
+// lateDefault returns the default of a value that the item's append, r, says nothing
+// about: the newest schema's, or that of the last one after the append that had one,
+// so that dropping a default takes nothing from the items that had it. f is the
+// newest schema's field, and rel its path from the item.
+func (v *View) lateDefault(r *record, f *Field, rel string) (string, bool) {
+	if f.HasDefault {
+		return f.Default, true
+	}
+	later := v.schemasSince(r.Start)[1:]
+	for i := len(later) - 1; i >= 0; i-- {
+		if f := later[i].s.Field(r.Path + "." + rel); f != nil && f.HasDefault {
+			return f.Default, true
+		}
+	}
+	return "", false
+}
+
+// schemasSince returns the schema in force at pos and those after it, up to the
+// view's newest.
+func (v *View) schemasSince(pos int64) []schemaAt {
+	v.f.mu.Lock()
+	all := v.f.schemas
+	v.f.mu.Unlock()
+	for len(all) > 1 && all[len(all)-1].s != v.schema {
+		all = all[:len(all)-1]
+	}
+	i := len(all) - 1
+	for i > 0 && all[i].end > pos {
+		i--
+	}
+	return all[i:]
 }
 
 // Leaves returns the object's plain values, nested objects' included, in schema
@@ -360,8 +421,13 @@ func (o *Object) list(f *Field) (*List, error) {
 			l.ends = l.ends[:len(l.ends)-1]
 		}
 	}
-	l.removed, err = v.f.removedItems(v.st, l.path, l.e.marks, marks, v.pos)
-	return l, err
+	if l.removed, err = v.f.removedItems(v.st, l.path, l.e.marks, marks, v.pos); err != nil {
+		return nil, err
+	}
+	if n := len(l.removed); n > 0 && l.removed[n-1] >= l.Count() {
+		return nil, formatErr(v.pos, "index: %s has no item %d to remove", l.path, l.removed[n-1])
+	}
+	return l, nil
 }
 
 // Field returns the list's field.
@@ -438,6 +504,9 @@ func (l *List) Item(m int64) (any, error) {
 // entry finds item m. page, if given, keeps the last index page read.
 func (l *List) entry(m uint64, page *cachedPage) (itemEnt, error) {
 	if m >= l.indexed {
+		if m >= l.Count() {
+			return itemEnt{}, formatErr(l.v.pos, "index: %s has no item %d", l.path, m)
+		}
 		return itemEnt{end: l.ends[m-l.indexed]}, nil
 	}
 	if page == nil {
@@ -449,6 +518,9 @@ func (l *List) entry(m uint64, page *cachedPage) (itemEnt, error) {
 			return itemEnt{}, err
 		}
 		page.n, page.items = m/fanout, items
+	}
+	if m%fanout >= uint64(len(page.items)) {
+		return itemEnt{}, formatErr(l.v.pos, "index: item %d of %s is missing", m, l.path)
 	}
 	return page.items[m%fanout], nil
 }

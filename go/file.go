@@ -2,6 +2,7 @@ package trak
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -27,6 +28,7 @@ type File struct {
 	mu      sync.Mutex // guards the fields below, and every state's contents
 	st      *state
 	schemas []schemaAt
+	seen    int64         // the size advance last looked at
 	wake    chan struct{} // closed when the version changes
 	closed  bool
 
@@ -266,8 +268,11 @@ func (f *File) lineAt(end, guess int64) (*record, error) {
 // lastLine parses the line that ends b, the bytes of the file from lo to end. It
 // reports false if b doesn't hold the whole line.
 func lastLine(b []byte, lo, end int64) (r *record, whole bool, err error) {
-	if len(b) == 0 || b[len(b)-1] != '\n' {
+	if len(b) == 0 {
 		return nil, false, nil
+	}
+	if b[len(b)-1] != '\n' {
+		return nil, true, formatErr(end, "no record ends here")
 	}
 	i := bytes.LastIndexByte(b[:len(b)-1], '\n')
 	if i < 0 && lo != firstRecord {
@@ -280,9 +285,10 @@ func lastLine(b []byte, lo, end int64) (r *record, whole bool, err error) {
 // window reads lines from the end of the file back in large pieces, for walking
 // over many records.
 type window struct {
-	f  *File
-	lo int64
-	b  []byte
+	f    *File
+	lo   int64
+	b    []byte
+	size int64 // how much to read next, if less than windowSize; it grows
 }
 
 const windowSize = 256 << 10
@@ -293,8 +299,12 @@ func (w *window) rawRecord(end int64) (*record, error) {
 	if r, whole, err := w.line(end); whole {
 		return r, err
 	}
-	if end > firstRecord {
-		lo := max(end-windowSize, firstRecord)
+	for n := int64(0); end > firstRecord && n < windowSize; {
+		if n = windowSize; w.size > 0 && w.size < n {
+			n = w.size
+			w.size *= 8
+		}
+		lo := max(end-n, firstRecord)
 		b, err := w.f.read(lo, end-lo)
 		if err != nil {
 			return nil, err
@@ -472,10 +482,12 @@ func (f *File) schemaEnd(pos int64) int64 { return schemaIn(f.schemas, pos).end 
 func (f *File) advance(size int64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.seen = size
 	floor := firstRecord
 	if f.st != nil {
 		floor = f.st.size
 	}
+	dead := map[int64]bool{}
 	chunk := int64(64 << 10)
 	var firstErr error
 	for end := size; end > floor; {
@@ -494,8 +506,8 @@ func (f *File) advance(size int64) error {
 			if s == 0 && lo > floor {
 				break // the line may start before this chunk
 			}
-			if isLineStart(data[s:e]) {
-				if err = f.moveTo(lo+int64(e), lo, data); err == nil {
+			if isLineStart(data[s:e]) && !dead[lo+int64(e)] {
+				if err = f.moveTo(lo+int64(e), lo, data, dead); err == nil {
 					return nil
 				}
 				if firstErr == nil {
@@ -519,23 +531,37 @@ func (f *File) advance(size int64) error {
 // moveTo makes the record ending at end the last one, if it follows properly from
 // the state, or from an index line or the first schema. data is what was already read, from lo
 // on. Callers hold mu.
-func (f *File) moveTo(end, lo int64, data []byte) (err error) {
+//
+// When it fails, it adds to dead the ends of the records that can't be the last one
+// for the same reason: those that chain back to what is wrong. Without that, looking
+// for the end behind a damaged record would walk back to it from every record after.
+func (f *File) moveTo(end, lo int64, data []byte, dead map[int64]bool) (err error) {
 	floor := firstRecord
 	if f.st != nil {
 		floor = f.st.size
 	}
 	schemas := f.schemas
+	var recs []*record
+	bad := 0 // on failure, how many of recs, from the last back, are dead
 	defer func() {
 		if err != nil {
 			f.schemas = schemas
+			dead[end] = true
+			for _, r := range recs[:bad] {
+				dead[r.End] = true
+			}
 		}
 	}()
-	var recs []*record
 	var tree *index
-	win := &window{f: f, lo: lo, b: data}
+	// Most ends that are none show it in the first record or two, so start small.
+	win := &window{f: f, lo: lo, b: data, size: 4 << 10}
 	for e := end; e > floor && tree == nil; {
+		if dead[e] {
+			return formatErr(e, "the record that ends here doesn't follow from the start")
+		}
 		r, err := win.rawRecord(e)
 		if err != nil {
+			dead[e] = true
 			return err
 		}
 		if r.kind == recIndex {
@@ -551,6 +577,7 @@ func (f *File) moveTo(end, lo int64, data []byte) (err error) {
 			return formatErr(r.Footer, "the group of appends isn't finished")
 		}
 		recs = append(recs, r)
+		bad = len(recs)
 		e = r.Start
 	}
 	var st *state
@@ -574,9 +601,11 @@ func (f *File) moveTo(end, lo int64, data []byte) (err error) {
 	}
 	for i := len(recs) - 1; i >= 0; i-- {
 		if err := f.apply(st, recs[i]); err != nil {
+			bad = i + 1
 			return err
 		}
 	}
+	bad = 0
 	if len(recs) > 0 && recs[0].kind == recAppend {
 		if _, err := f.body(recs[0]); err != nil {
 			return err
@@ -809,6 +838,11 @@ func (f *File) segment(x *index) ([]Append, error) {
 	if len(out) == 0 || out[len(out)-1].Version != x.Version {
 		return nil, formatErr(x.Start, "the index line doesn't follow version %d", x.Version)
 	}
+	for i, a := range out { // callers find a version by its place
+		if a.Version != out[0].Version+uint64(i) {
+			return nil, formatErr(a.Footer, "version %d is out of order", a.Version)
+		}
+	}
 	keep(f, &f.segments, x.End, out)
 	return out, nil
 }
@@ -980,40 +1014,163 @@ func rank(sorted []uint64, m uint64) int {
 
 func appendUint(b []byte, v uint64) []byte { return strconv.AppendUint(b, v, 10) }
 
-// damage tells a damaged file from one with a torn append at the end. It looks in
-// the bytes after the last valid record for a whole record that follows it, and
-// returns what is wrong with that one.
-func (f *File) damage(size int64) error {
-	f.mu.Lock()
+// Damage returns what is wrong if the file is damaged before its end, so that this
+// File shows less than the file holds: whole records follow the last one it could
+// read. It is nil for a whole file, and for a torn append at the end, which a crash
+// leaves and which loses nothing that was finished. A writer refuses a damaged file.
+// It is about the file as Open or the last Refresh saw it.
+func (f *File) Damage() error {
+	if f.writer {
+		return nil
+	}
+	err := f.damage()
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil // a writer cut it off since, so it was torn
+	}
+	return err
+}
+
+// damage tells a damaged file from one with a torn append at the end, and returns
+// what is wrong with a damaged one.
+//
+// A crash leaves the first part of a write: whole records, which are all valid, then
+// part of one. So the file is damaged if a whole record comes after bytes that are
+// none. A torn append's own text may hold lines that look like records, though: an
+// append or index line counts if its version is later than any before it, which copied
+// from this file it isn't. A schema's line counts whatever it links to, since that may
+// be the damaged one, unless it is a file's first. So does what is left of a damaged
+// line, since that line may have ended a group, which without it looks unfinished.
+// When in doubt the file is damaged, since cutting can't be undone.
+//
+// It looks at what the last advance saw.
+func (f *File) damage() error {
+	f.mu.Lock() // a Refresh must not move the state meanwhile
 	defer f.mu.Unlock()
 	from := f.st.size
-	tail, err := f.read(from, size-from)
+	if f.seen <= from {
+		return nil
+	}
+	tail, err := f.read(from, f.seen-from)
 	if err != nil {
 		return err
 	}
 	// Follow the records that chain on from the last valid one. Lines of a group
 	// that go on are passed over: if the group never ends, it is torn, and cut
 	// off whole; if a line ends it, that line is what is wrong.
-	next := from
+	next, version := from, f.st.version()
 	for at := 0; at < len(tail); {
 		n := bytes.IndexByte(tail[at:], '\n') + 1
 		if n == 0 {
-			break
+			n = len(tail) - at // the last line, which was not finished
 		}
 		line := tail[at : at+n]
 		at += n
-		if !isLineStart(line) {
-			continue
-		}
-		if r, err := parseLine(line, from+int64(at), firstRecord); err == nil && r.Start == next {
-			if r.More {
-				next = r.End
+		if line[n-1] == '\n' {
+			// A record can also stand behind other bytes on its line: one without a
+			// body, when the LF before it is damaged.
+			i := max(recordIn(line), 0)
+			r, err := parseLine(line[i:], from+int64(at), firstRecord)
+			switch {
+			case err != nil:
+				if at == len(tail) && isLineStart(line[i:]) {
+					return err // the file ends in a whole line, so it isn't torn
+				}
+			case i == 0 && r.Start == next && r.More && r.Version == version+1:
+				next, version = r.End, r.Version
 				continue
+			case i == 0 && r.Start == next:
+				if err := f.moveTo(r.End, 0, nil, map[int64]bool{}); err != nil {
+					return err
+				}
+				next, version = r.End, f.st.version()
+				continue
+			case at == len(tail), r.kind == recSchema && !(len(r.vals) == 1 && r.vals[0] == 0):
+				return formatErr(next, "the file is damaged here: a whole record follows at byte %d", r.Footer)
 			}
-			if err := f.moveTo(r.End, 0, nil); err != nil {
-				return err
-			}
+		}
+		if hasRemains(line, version) {
+			return formatErr(next, "the file is damaged here: a record follows at byte %d", from+int64(at-n))
 		}
 	}
 	return nil
 }
+
+// hasRemains reports whether a line holds a record's line with a version after the
+// given one, or what damage left of one: its version and time with a mark on either
+// side, or its closing mark and letters. It may hold other bytes too, if the LF
+// before or after the record's line is damaged. A line without LF, the last one of
+// the file, may be the first part of a record's: that is torn.
+func hasRemains(line []byte, version uint64) bool {
+	whole := line[len(line)-1] == '\n'
+	copied := false
+	for z := 20; z < len(line); z++ {
+		if line[z] != 'Z' || line[z-20] != ' ' || !validStampSyntax(string(line[z-19:z+1])) {
+			continue
+		}
+		head, rest := line[:z-20], line[z+1:]
+		v := bytes.LastIndexByte(head, ' ')
+		if v < 0 {
+			continue
+		}
+		p := bytes.LastIndexByte(head[:v], ' ') + 1
+		if !bytes.HasSuffix(head[:p], []byte("[ ")) && !bytes.HasPrefix(rest, []byte(" ]")) {
+			continue
+		}
+		n, err := strconv.ParseUint(string(head[v+1:]), 10, 63)
+		if err != nil {
+			continue
+		}
+		copied = true
+		// An index line repeats the version before it.
+		later := n > version || n == version && string(head[p:v]) == "index"
+		if later && (whole || !startsMark(rest)) {
+			return true
+		}
+	}
+	if copied || !whole {
+		return false
+	}
+	n := closingMark(line)
+	return n >= 0 && isLetter(line[n+4]) && !bytes.HasSuffix(line[:n], []byte("[ schema"))
+}
+
+// startsMark reports whether b is the first part of what follows a line's time: the
+// closing mark and letters.
+func startsMark(b []byte) bool {
+	for i, c := range b {
+		if i < 4 && c != " ]=="[i] && c != " ]##"[i] || i >= 4 && !isLetter(c) {
+			return false
+		}
+	}
+	return true
+}
+
+// recordIn returns where a record's line starts in a line that ends like one, with
+// its closing mark and letters: at the last opening mark before them. It returns -1
+// if there is none.
+func recordIn(line []byte) int {
+	n := closingMark(line)
+	if n < 0 {
+		return -1
+	}
+	head := line[:n]
+	return max(bytes.LastIndex(head, []byte("==[ ")), bytes.LastIndex(head, []byte("=&[ ")), bytes.LastIndex(head, []byte("##[ ")))
+}
+
+// closingMark returns where the " ]==" or " ]##" is that ends a line but for its
+// letters, or -1.
+func closingMark(line []byte) int {
+	n := len(line)
+	if n > 0 && line[n-1] == '\n' {
+		n--
+	}
+	for n > 0 && isLetter(line[n-1]) {
+		n--
+	}
+	if h := line[:n]; bytes.HasSuffix(h, []byte(" ]==")) || bytes.HasSuffix(h, []byte(" ]##")) {
+		return n - 4
+	}
+	return -1
+}
+
+func isLetter(c byte) bool { return c|0x20 >= 'a' && c|0x20 <= 'z' }

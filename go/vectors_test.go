@@ -144,11 +144,8 @@ func vectors() []vector {
 		}},
 		{name: "valid/009-schema-change", schema: ciSchema, every: 3, steps: func(app func(string, any), w *Writer) {
 			ci(app, w)
-			next := strings.Replace(ciSchema, "  user: str,", "  tags: list(str),\n  cost: num = 7,\n  user: str,", 1)
-			next = strings.Replace(next, "retries: list(num) = 2", "retries: list(num) = 3", 1)
-			if err := w.writeSchema("", next, w.st.size); err != nil {
-				panic(err)
-			}
+			later := strings.Replace(ciSchema, "  user: str,", "  tags: list(str),\n  cost: num = 7,\n  user: str,", 1)
+			next(w, strings.Replace(later, "retries: list(num) = 2", "retries: list(num) = 3", 1))
 			app("builds.0.tags", "old")
 			app("builds.0.status", "ok")
 			b := build(5)
@@ -163,6 +160,37 @@ func vectors() []vector {
 			app("jobs", map[string]any{"name": "a", "done": false, "quiet": true})
 			app("jobs", map[string]any{"name": "b", "done": true, "kept": false})
 			app("on", false)
+		}},
+		{name: "valid/014-default-dropped", schema: "root r {\n  a: list({ s: str, o: opt(num) }),\n}\n", every: 2, steps: func(app func(string, any), w *Writer) {
+			for i, s := range []string{
+				"",
+				"root r {\n  a: list({ s: str, o: num = 5, lvl: num = 1, in: { x: str = \"x\" } }),\n}\n",
+				"root r {\n  a: list({ s: str, o: opt(num), lvl: num, in: { x: opt(str) } }),\n}\n",
+				"root r {\n  a: list({ s: str, o: opt(num), lvl: num, in: { x: opt(str), y: opt(str) } }),\n}\n",
+			} {
+				if s != "" {
+					next(w, s)
+				}
+				v := map[string]any{"s": fmt.Sprint(i)}
+				if i > 1 {
+					v["lvl"] = 7
+				}
+				app("a", v)
+			}
+		}},
+		{name: "valid/015-new-opt-object", schema: "root r {\n  a: list({ s: str, was: { z: str } }),\n}\n", steps: func(app func(string, any), w *Writer) {
+			app("a", map[string]any{"s": "0", "was": map[string]any{"z": "z"}})
+			next(w, `root r {
+  a: list({ s: str, was: { z: str, opt_: opt({ n: num = 1 }) }, in: { x: num = 2, y: opt({ n: num = 3 }) }, ctx: opt({ n: num = 5, s: str, deep: { m: num = 6 } }) }),
+}
+`)
+			app("a", map[string]any{"s": "1", "was": map[string]any{"z": "z"}})
+			app("a", map[string]any{"s": "2", "was": map[string]any{"z": "z", "opt_": map[string]any{}}, "ctx": map[string]any{"s": "s"}})
+			next(w, `root r {
+  a: list({ s: str, was: opt({ z: str, opt_: opt({ n: num = 1 }) }), in: opt({ x: num = 2, y: opt({ n: num = 3 }) }), ctx: opt({ n: num = 5, s: str, deep: { m: num = 6 } }) }),
+}
+`)
+			app("a", map[string]any{"s": "3"})
 		}},
 		{name: "valid/011-group", schema: ciSchema, every: 3, steps: group},
 		{name: "valid/012-unfinished-group", schema: ciSchema, every: 3, steps: group, torn: true, patch: func(b []byte) []byte {
@@ -198,6 +226,13 @@ func vectors() []vector {
 			w.Remove("builds.2")
 			app("config.retries", 1)
 		}, reason: "already removed", patch: replace("-builds.2", "-builds.1")},
+	}
+}
+
+// next gives the file being written a new schema.
+func next(w *Writer, schema string) {
+	if err := w.writeSchema("", schema, w.st.size); err != nil {
+		panic(err)
 	}
 }
 

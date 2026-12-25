@@ -1,0 +1,25 @@
+trak 2.0
+root r {
+  a: list({ s: str, was: { z: str } }),
+}
+##[ schema ]##bZA
+s: 0
+was.z: z
+==[ a.0 1 20261113T090001.000Z ]==OBB
+root r {
+  a: list({ s: str, was: { z: str, opt_: opt({ n: num = 1 }) }, in: { x: num = 2, y: opt({ n: num = 3 }) }, ctx: opt({ n: num = 5, s: str, deep: { m: num = 6 } }) }),
+}
+##[ schema ]##gWcB
+s: 1
+was.z: z
+==[ a.1 2 20261113T090002.000Z ]==OBBAAAA
+s: 2
+was.z: z
+ctx.s: s
+==[ a.2 3 20261113T090003.000Z ]==XBBBAAABABA
+root r {
+  a: list({ s: str, was: opt({ z: str, opt_: opt({ n: num = 1 }) }), in: opt({ x: num = 2, y: opt({ n: num = 3 }) }), ctx: opt({ n: num = 5, s: str, deep: { m: num = 6 } }) }),
+}
+##[ schema ]##hGeW
+s: 3
+==[ a.3 4 20261113T090004.000Z ]==FBAAA

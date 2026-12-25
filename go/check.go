@@ -59,7 +59,7 @@ func CheckReport(name string, opt *CheckOptions) (*Report, error) {
 		return rep, err
 	}
 	if rep.Torn = st.Size() - f.Size(); rep.Torn > 0 {
-		if err := f.damage(st.Size()); err != nil {
+		if err := f.damage(); err != nil {
 			return rep, err
 		}
 		return rep, formatErr(f.Size(), "%d bytes after the last valid append", rep.Torn)

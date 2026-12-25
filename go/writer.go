@@ -99,12 +99,13 @@ func openWriter(fh *os.File, name, schema string, opt *Options) (*Writer, error)
 		if err == nil {
 			err = w.advance(size)
 		}
-		if err != nil {
-			// A crash while the file was being created leaves part of its first
-			// lines, and nothing to lose.
-			if !unfinished(fh, size) || schema == "" {
-				return nil, err
-			}
+		if err == nil && w.st == nil {
+			err = formatErr(firstRecord, "the file has no schema")
+		}
+		// A crash while the file was being created leaves part of its first lines,
+		// and nothing to lose.
+		if err != nil && (schema == "" || !unfinished(fh, size)) {
+			return nil, err
 		}
 	}
 	w.writer = true
@@ -126,24 +127,27 @@ func openWriter(fh *os.File, name, schema string, opt *Options) (*Writer, error)
 		}
 		return w, nil
 	}
-	if w.st.size < size {
-		// Cut off a torn append, but never whole ones that can't be read.
-		if err := w.damage(size); err != nil {
-			return nil, err
-		}
-		if err := fh.Truncate(w.st.size); err != nil {
-			return nil, err
-		}
+	// Cut off a torn append, but never whole ones that can't be read, and nothing if
+	// the schema can't follow the file's.
+	if err := w.damage(); err != nil {
+		return nil, err
 	}
-	w.out.size = w.st.size
+	var next *Schema
 	if schema != "" && schema != w.Schema().Text {
-		next, err := ParseSchema(schema)
-		if err != nil {
+		if next, err = ParseSchema(schema); err != nil {
 			return nil, err
 		}
 		if err := next.extend(w.Schema()); err != nil {
 			return nil, err
 		}
+	}
+	if w.st.size < size {
+		if err := fh.Truncate(w.st.size); err != nil {
+			return nil, err
+		}
+	}
+	w.out.size = w.st.size
+	if next != nil {
 		if err := w.writeSchema("", schema, w.st.size); err != nil {
 			return nil, err
 		}
@@ -151,7 +155,8 @@ func openWriter(fh *os.File, name, schema string, opt *Options) (*Writer, error)
 	return w, nil
 }
 
-// unfinished reports whether the file holds no complete record line at all.
+// unfinished reports whether the file holds no complete record line at all, nor a
+// damaged one.
 func unfinished(r io.ReaderAt, size int64) bool {
 	if size > 1<<20 {
 		return false
@@ -165,7 +170,7 @@ func unfinished(r io.ReaderAt, size int64) bool {
 		return false
 	}
 	for _, l := range strings.SplitAfter(s, "\n") {
-		if strings.HasSuffix(l, "\n") && isLineStart([]byte(l)) {
+		if l != "" && (strings.HasSuffix(l, "\n") && (isLineStart([]byte(l)) || closingMark([]byte(l)) >= 0) || hasRemains([]byte(l), 0)) {
 			return false
 		}
 	}
@@ -337,7 +342,10 @@ func (w *Writer) ready() (*state, error) {
 
 // commit writes the append in w.body and w.lens, and an index line if one is due.
 func (w *Writer) commit(st *state, list string, m uint64, op Op, t time.Time) (Append, error) {
-	ms := max(t.UnixMilli(), st.ms())
+	ms := t.UnixMilli()
+	if st.version() > 0 {
+		ms = max(ms, st.ms())
+	}
 	if y := time.UnixMilli(ms).UTC().Year(); y < 1 || y > 9999 {
 		return Append{}, valueErr("the year %d is out of range", y)
 	}
@@ -363,7 +371,9 @@ func (w *Writer) commit(st *state, list string, m uint64, op Op, t time.Time) (A
 	b = append(append(b, w.lens...), '\n')
 	w.buf = b
 	if err := w.write(b); err != nil {
-		if w.bulk && g == nil {
+		if g != nil {
+			g.err = err // what is held may include it, or part of it
+		} else if w.bulk {
 			w.fail(err)
 		}
 		return Append{}, err
@@ -376,6 +386,9 @@ func (w *Writer) commit(st *state, list string, m uint64, op Op, t time.Time) (A
 	}
 	if err != nil {
 		w.fail(err)
+		if g != nil {
+			g.err = err
+		}
 		return Append{}, fmt.Errorf("trak: the writer wrote a bad append: %w", err)
 	}
 	if g != nil {
@@ -436,8 +449,9 @@ func (w *Writer) writeIndex(st *state) error {
 
 // Bulk runs fn with appends held in memory and written in large pieces, for
 // writing a great many at once. Readers in this process see each append as usual;
-// subscribers wake, and the file is complete on disk, when it returns.
-func (w *Writer) Bulk(fn func() error) error {
+// subscribers wake, and the file is complete on disk, when it returns, also with an
+// error or a panic from fn: what was appended stays.
+func (w *Writer) Bulk(fn func() error) (err error) {
 	w.mu.Lock()
 	if w.bulk {
 		w.mu.Unlock()
@@ -445,19 +459,22 @@ func (w *Writer) Bulk(fn func() error) error {
 	}
 	w.bulk = true
 	w.mu.Unlock()
-	err := fn()
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.bulk = false
-	if ferr := w.out.flush(); ferr != nil {
-		w.fail(ferr)
-		return ferr
-	}
-	if serr := w.sync(); serr != nil {
-		return serr
-	}
-	w.changed()
-	return err
+	defer func() { // also when fn panics
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.bulk = false
+		if ferr := w.out.flush(); ferr != nil {
+			w.fail(ferr)
+			err = ferr
+			return
+		}
+		if serr := w.sync(); serr != nil {
+			err = serr
+			return
+		}
+		w.changed()
+	}()
+	return fn()
 }
 
 // Group makes the appends of one call to Together.
@@ -467,6 +484,7 @@ type Group struct {
 	t    time.Time
 	last *record
 	done bool
+	err  error // an append that couldn't be written: the group can't be kept
 }
 
 // Together makes the appends fn makes through g as one: after a crash the file
@@ -474,7 +492,8 @@ type Group struct {
 // time. Other appends wait until it returns; fn must not append through w itself,
 // and g is for fn's goroutine only.
 // If fn returns an error, or an append fails to be written, nothing it made is
-// kept. A Together inside a Bulk is held and written with the rest.
+// kept, and Together returns the error, even if fn passes over it. An append that is
+// refused, such as a bad value, writes nothing: fn may go on after it. A Together inside a Bulk is held and written with the rest.
 func (w *Writer) Together(fn func(g *Group) error) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -502,6 +521,9 @@ func (w *Writer) Together(fn func(g *Group) error) error {
 	}()
 	err = fn(g)
 	g.done, w.group = true, nil
+	if err == nil {
+		err = g.err // fn may have passed over it
+	}
 	if err == nil && g.last != nil {
 		err = w.finish(g)
 	}
@@ -552,10 +574,18 @@ func (w *Writer) forget(size int64) {
 	}
 }
 
+// over returns why the group takes no more appends, or nil.
+func (g *Group) over() error {
+	if g.done {
+		return fmt.Errorf("trak: the group is over")
+	}
+	return g.err
+}
+
 // Append is Writer.Append inside the group.
 func (g *Group) Append(list string, value any) (Append, error) {
-	if g.done {
-		return Append{}, fmt.Errorf("trak: the group is over")
+	if err := g.over(); err != nil {
+		return Append{}, err
 	}
 	return g.w.add(g.st, list, value, g.t)
 }
@@ -567,8 +597,8 @@ func (g *Group) Remove(item string) (Append, error) { return g.mark(item, Remove
 func (g *Group) Restore(item string) (Append, error) { return g.mark(item, Restored) }
 
 func (g *Group) mark(item string, op Op) (Append, error) {
-	if g.done {
-		return Append{}, fmt.Errorf("trak: the group is over")
+	if err := g.over(); err != nil {
+		return Append{}, err
 	}
 	return g.w.markIn(g.st, item, op, g.t)
 }

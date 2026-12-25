@@ -9,6 +9,13 @@ is separate since trak 2.0.
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-24
+
+The JS reader and the viewer are 2.0.0. The Go module keeps its path,
+`github.com/desx/trak/go`, and has no tag of its own: take it by commit. A Go tag
+`v2.0.0` would need the path `.../go/v2`. Moving from 1.2, and for Bittle from the
+build it pinned: [docs/MIGRATING.md](docs/MIGRATING.md).
+
 A new format, trak 2.0. `trak convert` rewrites 1.2 files. See
 [docs/ASSESSMENT.md](docs/ASSESSMENT.md) for why, and [SPEC.md](SPEC.md).
 
@@ -55,6 +62,33 @@ A new format, trak 2.0. `trak convert` rewrites 1.2 files. See
 - A simplification pass: duplicated code merged in the Go and JS readers, the writer and
   the viewer, with no change to the format or the Go API. Reading a long list the first time
   is about a fifth faster. See [docs/SIMPLIFY.md](docs/SIMPLIFY.md).
+
+### Fixed
+
+Found by an independent review; the first four could lose data.
+
+- A writer no longer cuts whole records off after a damaged one: it refuses the file
+  (DECISIONS E38). `File.Damage` tells a reader that a file holds more than it shows, and
+  the `trak` commands warn. Finding the damage takes one walk, not one per later record.
+- The writer also refuses when two schemas follow the damage, when the LF before a removal
+  is damaged, and when the last line of a group is (E42). When it refuses a schema, it no
+  longer cuts off a torn end first.
+- `File.Damage` no longer panics when another goroutine's `Refresh` runs at the same time,
+  and reading a file with a damaged index line returns an error where it could panic.
+- Opening is fast again after a torn text of many lines like records, and in JS after
+  damage with many records behind it or a long unfinished group: one walk each.
+- `trak convert` refuses a damaged 1.2 file, where it dropped every event after the damage
+  without a word, and reports the bytes of an unfinished append it leaves out (E39).
+- `Bulk` ends when fn panics. Appends after it were held in memory and reported as written.
+- `Together` drops the group when a write in it failed, even if fn passes over the error.
+- JS: a slow read from before a refresh no longer puts the old end of the file in the cache.
+- Items keep the default of a field when a later schema drops it (E40).
+- An `opt` object newer than an item is absent from it, also if its fields have defaults (E41).
+- A first append dated before 1970 keeps its time.
+- JS: finding the end of a damaged file takes one walk, as in Go: 18 s to 0.2 s at most on
+  3,000 appends. `TrakFile.damage()` says what is wrong, as `File.Damage` does. The viewer
+  shows a notice on a damaged file, with how much of it is shown, and marks it in the
+  picker. A damaged 1.2 file gets a plain refusal instead of a wait (DECISIONS E43).
 
 ### Removed
 

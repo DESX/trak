@@ -101,11 +101,15 @@ type Options struct {
 
 // Open opens the file for reading only, in any process, while another writes.
 func Open(name string) (*File, error)
+
+// Damage is not nil if whole records follow a damaged one, so that f shows less than
+// the file holds. A torn append at the end is no damage.
+func (f *File) Damage() error
 ```
 
 One writer at a time: a second one gets `trak.ErrLocked`. A `Writer` is also a `File`, so the engine opens the file once and reads and writes through it.
 
-**Changing the schema.** A new release passes its new schema to `OpenWriter`. It may add types, fields, lists and enum words, and change defaults and comments. A new plain field needs `opt` or a default, so that old items can be read. Anything else (removing or retyping a field) is a `*SchemaError`, and the file is untouched.
+**Changing the schema.** A new release passes its new schema to `OpenWriter`. It may add types, fields, lists and enum words, and change or drop defaults, and change comments. A new plain field needs `opt` or a default, so that old items can be read. Anything else (removing or retyping a field) is a `*SchemaError`, and the file is untouched.
 
 ### Write
 
@@ -145,8 +149,8 @@ w.Restore("sessions.12")
 - An object is a `map[string]any`, nested maps for nested objects. Text is a `string` or `[]byte`, a `num` any Go number or a string. Leave out what is optional or has a default. Append lists inside a new item separately.
 - Item numbers never change or get reused, so a path is an address for good. A removed item can still be read by its path and appended to.
 - If the clock steps back, the event gets the time of the one before it.
-- `Bulk` runs fn with writes held in memory and written in large pieces, for generators. Nothing is on disk for certain until it returns.
-- `Together` makes several appends one: after a crash the file has all of them or none, and readers, here or in another process, see them all at once. They share one time and keep one version each. Other appends wait until it returns, and fn must append only through `g`. If fn returns an error, nothing it made is kept and the file is as before.
+- `Bulk` runs fn with writes held in memory and written in large pieces, for generators. Nothing is on disk for certain until it returns. It ends the same way if fn fails or panics: what was appended stays.
+- `Together` makes several appends one: after a crash the file has all of them or none, and readers, here or in another process, see them all at once. They share one time and keep one version each. Other appends wait until it returns, and fn must append only through `g`. If fn returns an error, or an append in it could not be written, nothing it made is kept and the file is as before.
 
 ```go
 w.Together(func(g *trak.Group) error {

@@ -81,9 +81,9 @@ A file can be given a new schema at any point. It must be able to read what is a
 - A new field is a list, an `opt`, or has a default. A new nested object holds only such fields.
 - Defaults, descriptions and the order of fields may change.
 
-An append is laid out by the schema in force where it stands: the last one before it. A field newer than the item reads as its default or as absent.
+An append is laid out by the schema in force where it stands: the last one before it. A field newer than the item reads as its default or as absent. An `opt` object newer than the item is absent whole, whatever defaults its fields have; an object that was new without `opt` is there, and stays there if a later schema makes it `opt`.
 
-A list's default, read as of a past moment, comes from the schema in force at that moment. The default of a plain value comes from the schema in force when the item was written, if that schema gives it one, and otherwise from the newest.
+A list's default, read as of a past moment, comes from the schema in force at that moment. The default of a plain value comes from the schema in force when the item was written, if that schema gives it one, and otherwise from the newest later one that does. So a schema may drop a default, and items that read as it still do.
 
 ## 4. The file
 
@@ -225,7 +225,7 @@ A **position** is where an append ends. The first position of a node is written 
 
 A crash can leave part of an append at the end of the file, or a group without its last line. A reader uses the last line that is a valid record and doesn't start with `=&[`: it parses, what is between it and the index line before it chains back without a gap, the versions and times follow each other, each item is the next of its list, and, for an append, the marks around its values are where the lengths say. It ignores the bytes after that, and a writer cuts them off when it opens the file.
 
-A writer cuts off an unfinished group whole. It must not cut off other whole records. If a complete line right after the last valid record ends a record that starts where that one ends, the file is damaged, not torn, and the writer refuses it.
+A writer cuts off an unfinished group whole. It must not cut off other whole records. If a complete line right after the last valid record ends a record that starts where that one ends, the file is damaged, not torn, and the writer refuses it. The same holds if any whole record comes later: a line that parses as an append's or an index line's, with a version after the last valid one's (or after those of the unfinished group; for an index line, also the same version), or as a schema's whose link isn't 0; it may stand behind other bytes on its line, if an LF was damaged. The same holds for what is left of a damaged line: such a version and its time with either mark beside them, or a line that ends in a closing mark and letters and doesn't parse; and for a file that ends in a complete line that starts like a record's. An unfinished group's own lines, each starting where the one before ends, are not damage, and nor is the first part of a line at the end of the file. Text in a torn append can look like such a record; the writer then refuses a file it could have cut, which loses nothing.
 
 ## 8. Check
 
