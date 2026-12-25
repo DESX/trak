@@ -672,3 +672,33 @@ func TestServeOldSharedAfterChange(t *testing.T) {
 		t.Error("b converted the file again")
 	}
 }
+
+// A link to a sibling directory whose name starts with the root's leaves the root
+// (mutation audit, s3).
+func TestServeLinkToASiblingWithTheSamePrefix(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks")
+	}
+	parent := t.TempDir()
+	root, sibling := filepath.Join(parent, "data"), filepath.Join(parent, "data2")
+	for _, d := range []string{root, sibling} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(sibling, "secret.trak"), vector(t), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(sibling, "secret.trak"), filepath.Join(root, "peek.trak")); err != nil {
+		t.Fatal(err)
+	}
+	s, err := newServer(root, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range []string{"/viewer/api/read?path=peek.trak&r=0+9", "/viewer/files/peek.trak"} {
+		if res := fetch(t, s, "GET", u, nil); res.StatusCode != http.StatusNotFound {
+			t.Errorf("%s: status %d", u, res.StatusCode)
+		}
+	}
+}
