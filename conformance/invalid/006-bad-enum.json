@@ -1,0 +1,670 @@
+{
+ "error": false,
+ "version": 12,
+ "size": 1667,
+ "damaged": false,
+ "dumps": {
+  "0": {
+   "builds": [],
+   "config": {
+    "motto": [],
+    "retries": []
+   },
+   "name": []
+  },
+  "1": {
+   "builds": [
+    {
+     "host": {
+      "cores": "0",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 0",
+     "parent": null,
+     "status": [],
+     "steps": [],
+     "user": "u0"
+    }
+   ],
+   "config": {
+    "motto": [],
+    "retries": []
+   },
+   "name": []
+  },
+  "10": {
+   "builds": [
+    {
+     "host": {
+      "cores": "0",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 0",
+     "parent": null,
+     "status": [
+      "running"
+     ],
+     "steps": [],
+     "user": "u0"
+    },
+    {
+     "host": {
+      "cores": "1",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 1",
+     "parent": null,
+     "status": [
+      "running",
+      "ok"
+     ],
+     "steps": [],
+     "user": "u1"
+    },
+    {
+     "host": {
+      "cores": "2",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 2",
+     "parent": null,
+     "status": [
+      "running"
+     ],
+     "steps": [],
+     "user": "u2"
+    },
+    {
+     "host": {
+      "cores": "3",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 3",
+     "parent": null,
+     "status": [
+      "running"
+     ],
+     "steps": [],
+     "user": "u3"
+    }
+   ],
+   "config": {
+    "motto": [],
+    "retries": [
+     "3"
+    ]
+   },
+   "name": []
+  },
+  "11": {
+   "builds": [
+    {
+     "host": {
+      "cores": "0",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 0",
+     "parent": null,
+     "status": [
+      "running"
+     ],
+     "steps": [],
+     "user": "u0"
+    },
+    {
+     "host": {
+      "cores": "1",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 1",
+     "parent": null,
+     "status": [
+      "running",
+      "ok"
+     ],
+     "steps": [],
+     "user": "u1"
+    },
+    {
+     "host": {
+      "cores": "2",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 2",
+     "parent": null,
+     "status": [
+      "running"
+     ],
+     "steps": [],
+     "user": "u2"
+    },
+    {
+     "host": {
+      "cores": "3",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 3",
+     "parent": null,
+     "status": [
+      "running"
+     ],
+     "steps": [],
+     "user": "u3"
+    },
+    {
+     "host": {
+      "cores": null,
+      "name": "h",
+      "os": "windows"
+     },
+     "log": "",
+     "parent": "builds.1",
+     "status": [],
+     "steps": [],
+     "user": "x"
+    }
+   ],
+   "config": {
+    "motto": [],
+    "retries": [
+     "3"
+    ]
+   },
+   "name": []
+  },
+  "12": {
+   "builds": [
+    {
+     "host": {
+      "cores": "0",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 0",
+     "parent": null,
+     "status": [
+      "running"
+     ],
+     "steps": [],
+     "user": "u0"
+    },
+    {
+     "host": {
+      "cores": "1",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 1",
+     "parent": null,
+     "status": [
+      "running",
+      "ok"
+     ],
+     "steps": [],
+     "user": "u1"
+    },
+    {
+     "host": {
+      "cores": "2",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 2",
+     "parent": null,
+     "status": [
+      "running"
+     ],
+     "steps": [],
+     "user": "u2"
+    },
+    {
+     "host": {
+      "cores": "3",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 3",
+     "parent": null,
+     "status": [
+      "running",
+      "faied!"
+     ],
+     "steps": [],
+     "user": "u3"
+    },
+    {
+     "host": {
+      "cores": null,
+      "name": "h",
+      "os": "windows"
+     },
+     "log": "",
+     "parent": "builds.1",
+     "status": [],
+     "steps": [],
+     "user": "x"
+    }
+   ],
+   "config": {
+    "motto": [],
+    "retries": [
+     "3"
+    ]
+   },
+   "name": []
+  },
+  "2": {
+   "builds": [
+    {
+     "host": {
+      "cores": "0",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 0",
+     "parent": null,
+     "status": [
+      "running"
+     ],
+     "steps": [],
+     "user": "u0"
+    }
+   ],
+   "config": {
+    "motto": [],
+    "retries": []
+   },
+   "name": []
+  },
+  "3": {
+   "builds": [
+    {
+     "host": {
+      "cores": "0",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 0",
+     "parent": null,
+     "status": [
+      "running"
+     ],
+     "steps": [],
+     "user": "u0"
+    },
+    {
+     "host": {
+      "cores": "1",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 1",
+     "parent": null,
+     "status": [],
+     "steps": [],
+     "user": "u1"
+    }
+   ],
+   "config": {
+    "motto": [],
+    "retries": []
+   },
+   "name": []
+  },
+  "4": {
+   "builds": [
+    {
+     "host": {
+      "cores": "0",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 0",
+     "parent": null,
+     "status": [
+      "running"
+     ],
+     "steps": [],
+     "user": "u0"
+    },
+    {
+     "host": {
+      "cores": "1",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 1",
+     "parent": null,
+     "status": [
+      "running"
+     ],
+     "steps": [],
+     "user": "u1"
+    }
+   ],
+   "config": {
+    "motto": [],
+    "retries": []
+   },
+   "name": []
+  },
+  "5": {
+   "builds": [
+    {
+     "host": {
+      "cores": "0",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 0",
+     "parent": null,
+     "status": [
+      "running"
+     ],
+     "steps": [],
+     "user": "u0"
+    },
+    {
+     "host": {
+      "cores": "1",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 1",
+     "parent": null,
+     "status": [
+      "running"
+     ],
+     "steps": [],
+     "user": "u1"
+    },
+    {
+     "host": {
+      "cores": "2",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 2",
+     "parent": null,
+     "status": [],
+     "steps": [],
+     "user": "u2"
+    }
+   ],
+   "config": {
+    "motto": [],
+    "retries": []
+   },
+   "name": []
+  },
+  "6": {
+   "builds": [
+    {
+     "host": {
+      "cores": "0",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 0",
+     "parent": null,
+     "status": [
+      "running"
+     ],
+     "steps": [],
+     "user": "u0"
+    },
+    {
+     "host": {
+      "cores": "1",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 1",
+     "parent": null,
+     "status": [
+      "running"
+     ],
+     "steps": [],
+     "user": "u1"
+    },
+    {
+     "host": {
+      "cores": "2",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 2",
+     "parent": null,
+     "status": [
+      "running"
+     ],
+     "steps": [],
+     "user": "u2"
+    }
+   ],
+   "config": {
+    "motto": [],
+    "retries": []
+   },
+   "name": []
+  },
+  "7": {
+   "builds": [
+    {
+     "host": {
+      "cores": "0",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 0",
+     "parent": null,
+     "status": [
+      "running"
+     ],
+     "steps": [],
+     "user": "u0"
+    },
+    {
+     "host": {
+      "cores": "1",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 1",
+     "parent": null,
+     "status": [
+      "running"
+     ],
+     "steps": [],
+     "user": "u1"
+    },
+    {
+     "host": {
+      "cores": "2",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 2",
+     "parent": null,
+     "status": [
+      "running"
+     ],
+     "steps": [],
+     "user": "u2"
+    },
+    {
+     "host": {
+      "cores": "3",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 3",
+     "parent": null,
+     "status": [],
+     "steps": [],
+     "user": "u3"
+    }
+   ],
+   "config": {
+    "motto": [],
+    "retries": []
+   },
+   "name": []
+  },
+  "8": {
+   "builds": [
+    {
+     "host": {
+      "cores": "0",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 0",
+     "parent": null,
+     "status": [
+      "running"
+     ],
+     "steps": [],
+     "user": "u0"
+    },
+    {
+     "host": {
+      "cores": "1",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 1",
+     "parent": null,
+     "status": [
+      "running"
+     ],
+     "steps": [],
+     "user": "u1"
+    },
+    {
+     "host": {
+      "cores": "2",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 2",
+     "parent": null,
+     "status": [
+      "running"
+     ],
+     "steps": [],
+     "user": "u2"
+    },
+    {
+     "host": {
+      "cores": "3",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 3",
+     "parent": null,
+     "status": [
+      "running"
+     ],
+     "steps": [],
+     "user": "u3"
+    }
+   ],
+   "config": {
+    "motto": [],
+    "retries": []
+   },
+   "name": []
+  },
+  "9": {
+   "builds": [
+    {
+     "host": {
+      "cores": "0",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 0",
+     "parent": null,
+     "status": [
+      "running"
+     ],
+     "steps": [],
+     "user": "u0"
+    },
+    {
+     "host": {
+      "cores": "1",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 1",
+     "parent": null,
+     "status": [
+      "running",
+      "ok"
+     ],
+     "steps": [],
+     "user": "u1"
+    },
+    {
+     "host": {
+      "cores": "2",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 2",
+     "parent": null,
+     "status": [
+      "running"
+     ],
+     "steps": [],
+     "user": "u2"
+    },
+    {
+     "host": {
+      "cores": "3",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 3",
+     "parent": null,
+     "status": [
+      "running"
+     ],
+     "steps": [],
+     "user": "u3"
+    }
+   ],
+   "config": {
+    "motto": [],
+    "retries": []
+   },
+   "name": []
+  }
+ },
+ "removed": {
+  "0": [],
+  "1": [],
+  "10": [],
+  "11": [],
+  "12": [],
+  "2": [],
+  "3": [],
+  "4": [],
+  "5": [],
+  "6": [],
+  "7": [],
+  "8": [],
+  "9": []
+ }
+}

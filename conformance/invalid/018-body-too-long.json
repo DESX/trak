@@ -1,0 +1,19 @@
+{
+ "error": false,
+ "version": 0,
+ "size": 530,
+ "damaged": true,
+ "dumps": {
+  "0": {
+   "builds": [],
+   "config": {
+    "motto": [],
+    "retries": []
+   },
+   "name": []
+  }
+ },
+ "removed": {
+  "0": []
+ }
+}

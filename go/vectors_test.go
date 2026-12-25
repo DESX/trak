@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -17,7 +18,8 @@ import (
 //
 // valid/NAME.trak has NAME.json: the tree at some versions, removed items left
 // out, and the removed items. invalid/NAME.trak has NAME.txt: what check must say
-// about it, with "open: " first if opening it must fail.
+// about it, with "open: " first if opening it must fail, and NAME.json: what the Go
+// reader makes of it, at every version, which the JS reader must make of it too.
 
 var update = flag.Bool("update", false, "rewrite the conformance vectors")
 
@@ -226,6 +228,43 @@ func vectors() []vector {
 			w.Remove("builds.2")
 			app("config.retries", 1)
 		}, reason: "already removed", patch: replace("-builds.2", "-builds.1")},
+		// Checks that the random tests rarely reach alone: a planted fault in the JS
+		// reader's check went unseen until these (js/test/mutants).
+		{name: "invalid/015-head-of-four", schema: ciSchema, steps: ci, reason: "the file is damaged here", patch: replace("==[ builds.1 3 ", "==[ builds.1 3 x ")},
+		{name: "invalid/016-version-zero-first", schema: ciSchema, steps: ci, reason: "the file is damaged here", patch: replace(" 3 20261113T090003.000Z ]==", " 03 20261113T090003.000Z ]==")},
+		{name: "invalid/017-second-60", schema: ciSchema, steps: ci, reason: "the file is damaged here", patch: replace(" 3 20261113T090003.000Z ]==", " 3 20261113T090060.000Z ]==")},
+		{name: "invalid/018-body-too-long", schema: ciSchema, steps: ci, reason: "the file is damaged here", patch: replace(" 1 20261113T090001.000Z ]==dK", " 1 20261113T090001.000Z ]==zzzK")},
+		{name: "invalid/019-length-too-many", schema: ciSchema, steps: ci, reason: "lengths, the item has", patch: replace(" 3 20261113T090003.000Z ]==dKCbABCAA\n", " 3 20261113T090003.000Z ]==dKCbABCAAA\n")},
+		{name: "invalid/020-closing-frame", schema: ciSchema, steps: ci, reason: "expected the end of log", patch: replace("build 1\n--[ /log ]--", "build 1\n--[ /lag ]--")},
+		{name: "invalid/021-removal-with-length", schema: ciSchema, steps: func(app func(string, any), w *Writer) {
+			ci(app, w)
+			w.Remove("builds.1")
+			app("config.retries", 1)
+		}, reason: "a removal has no body", patch: func(b []byte) []byte {
+			i := bytes.Index(b, []byte("==[ -builds.1 "))
+			i += bytes.IndexByte(b[i:], '\n')
+			return slices.Insert(bytes.Clone(b), i, 'A')
+		}},
+		{name: "invalid/022-schema-in-group", schema: ciSchema, steps: func(app func(string, any), w *Writer) {
+			group(app, w)
+			next(w, ciSchema+"# Again.\n")
+			app("config.retries", 1)
+		}, reason: "a schema inside a group", patch: func(b []byte) []byte {
+			i := bytes.LastIndex(b[:bytes.LastIndex(b, []byte("##[ schema"))], []byte("\n==[ "))
+			b = bytes.Clone(b)
+			b[i+2] = '&'
+			return b
+		}},
+		{name: "invalid/023-remove-after-last", schema: ciSchema, steps: func(app func(string, any), w *Writer) {
+			ci(app, w)
+			w.Remove("builds.1")
+			app("config.retries", 1)
+		}, reason: "builds has no item 5", patch: replace("==[ -builds.1 ", "==[ -builds.5 ")},
+		{name: "invalid/024-versions-swapped", schema: ciSchema, every: 5, steps: ci, reason: "follows version", patch: func(b []byte) []byte {
+			b = bytes.Replace(b, []byte(" 2 20261113T090002.000Z ]=="), []byte(" # 20261113T090002.000Z ]=="), 1)
+			b = bytes.Replace(b, []byte(" 3 20261113T090003.000Z ]=="), []byte(" 2 20261113T090003.000Z ]=="), 1)
+			return bytes.Replace(b, []byte(" # 20261113T090002.000Z ]=="), []byte(" 3 20261113T090002.000Z ]=="), 1)
+		}},
 	}
 }
 
@@ -319,6 +358,12 @@ func TestVectors(t *testing.T) {
 					reason = "open: " + reason
 				}
 				golden(t, vec.name+".txt", []byte(reason+"\n"))
+				st := jsState{Error: true}
+				if oerr == nil {
+					st = stateOf(f, nil)
+				}
+				js, _ := json.MarshalIndent(st, "", " ")
+				golden(t, vec.name+".json", append(js, '\n'))
 				if vec.open != (oerr != nil) {
 					t.Fatalf("open: %v", oerr)
 				}

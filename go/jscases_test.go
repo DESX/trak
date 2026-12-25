@@ -1,11 +1,13 @@
 package trak
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 )
@@ -60,6 +62,8 @@ func TestWriteJSCases(t *testing.T) {
 		case k == 1: // a torn end
 			b = whole[:rng.IntN(len(whole)+1)]
 			did = fmt.Sprintf("cut to %d", len(b))
+		case k == 2: // a record's line that still looks like one
+			b, did = retype(rng, whole, units)
 		default:
 			b, _, did = spoil(rng, whole, units)
 		}
@@ -74,6 +78,46 @@ func TestWriteJSCases(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// retype changes characters in a record's line for others of their kind, a digit
+// for a digit, a letter for a letter of its case, or puts in a space or a capital:
+// damage that the checks of a line's head, its lengths and an index line's nodes
+// meet first, where other damage fails sooner.
+func retype(rng *rand.Rand, whole []byte, units []unit) ([]byte, string) {
+	b := bytes.Clone(whole)
+	did := ""
+	for range 1 + rng.IntN(2) {
+		u := units[rng.IntN(len(units))]
+		end := u.end - 1 // its LF
+		start := bytes.LastIndexByte(b[:end], '\n') + 1
+		if end-start < 2 {
+			continue
+		}
+		at := start + rng.IntN(end-start)
+		c := b[at]
+		switch {
+		case rng.IntN(8) == 0:
+			in := " A"[rng.IntN(2)]
+			b = slices.Insert(b, at, in)
+			did += fmt.Sprintf("%q put in at %d; ", in, at)
+			continue
+		case c >= '0' && c <= '9':
+			c = '0' + byte(rng.IntN(10))
+		case c >= 'A' && c <= 'Z':
+			c = 'A' + byte(rng.IntN(26))
+		case c >= 'a' && c <= 'z':
+			c = 'a' + byte(rng.IntN(26))
+		default:
+			continue
+		}
+		did += fmt.Sprintf("byte %d %q to %q; ", at, b[at], c)
+		b[at] = c
+	}
+	if did == "" {
+		did = "nothing"
+	}
+	return b, did
 }
 
 func goState(t *testing.T, name string, rng *rand.Rand) jsState {
@@ -108,10 +152,17 @@ func grownState(t *testing.T, name string, b []byte, cut int, rng *rand.Rand) *j
 	return &s
 }
 
+// stateOf is the Go reader's view of f at a few versions, or with no rng at all.
 func stateOf(f *File, rng *rand.Rand) jsState {
 	s := jsState{Version: f.Version(), Size: f.Size(), Damaged: f.Damage() != nil, Dumps: map[string]any{}, Removed: map[string][]string{}}
 	vs := []uint64{0, s.Version, s.Version / 2}
-	if s.Version > 0 {
+	switch {
+	case rng == nil:
+		vs = vs[:0]
+		for v := range s.Version + 1 {
+			vs = append(vs, v)
+		}
+	case s.Version > 0:
 		vs = append(vs, 1+rng.Uint64N(s.Version))
 	}
 	for _, v := range vs {

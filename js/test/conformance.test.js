@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BytesSource, TrakFile } from "../src/index.js";
 import { dump } from "./dump.js";
+import { compare, open as openState, stateOf } from "./state.js";
 
 const dir = fileURLToPath(new URL("../../conformance", import.meta.url));
 
@@ -35,5 +36,15 @@ for (const name of readdirSync(join(dir, "invalid")).filter((n) => n.endsWith(".
   if (!reason.startsWith("open: ")) continue; // the rest need a full check, which is Go's
   test(`invalid/${name}`, async () => {
     await assert.rejects(open(join(dir, "invalid", name)), (e) => e.message.toLowerCase().includes(reason.slice(6)));
+  });
+}
+
+// Every invalid vector, read as the Go reader reads it: refused, or shown up to what
+// is wrong, with the same versions failing.
+for (const name of readdirSync(join(dir, "invalid")).filter((n) => n.endsWith(".json"))) {
+  test(`invalid/${name.replace(/\.json$/, ".trak")}, read as Go reads it`, async () => {
+    const want = JSON.parse(readFileSync(join(dir, "invalid", name), "utf8"));
+    const f = await openState(new BytesSource(readFileSync(join(dir, "invalid", name.replace(/\.json$/, ".trak")))));
+    assert.deepEqual(compare("", f ? await stateOf(f, want) : { error: true }, want), []);
   });
 }

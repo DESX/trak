@@ -1,0 +1,65 @@
+{
+ "error": false,
+ "version": 2,
+ "size": 734,
+ "damaged": true,
+ "dumps": {
+  "0": {
+   "builds": [],
+   "config": {
+    "motto": [],
+    "retries": []
+   },
+   "name": []
+  },
+  "1": {
+   "builds": [
+    {
+     "host": {
+      "cores": "0",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 0",
+     "parent": null,
+     "status": [],
+     "steps": [],
+     "user": "u0"
+    }
+   ],
+   "config": {
+    "motto": [],
+    "retries": []
+   },
+   "name": []
+  },
+  "2": {
+   "builds": [
+    {
+     "host": {
+      "cores": "0",
+      "name": "h",
+      "os": "linux"
+     },
+     "log": "line 1\n--[ log ]--\nbuild 0",
+     "parent": null,
+     "status": [
+      "running"
+     ],
+     "steps": [],
+     "user": "u0"
+    }
+   ],
+   "config": {
+    "motto": [],
+    "retries": []
+   },
+   "name": []
+  }
+ },
+ "removed": {
+  "0": [],
+  "1": [],
+  "2": []
+ }
+}
