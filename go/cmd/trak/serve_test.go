@@ -442,6 +442,22 @@ func waitServed(t *testing.T, s *server, path string) int {
 	return http.StatusServiceUnavailable
 }
 
+// onlyCopy returns the copy of the one 1.2 file the server converted. Its jobs are
+// by the file's path with links resolved, which isn't the test's on every system.
+// Callers hold no lock.
+func onlyCopy(t *testing.T, s *server) string {
+	t.Helper()
+	s.old.mu.Lock()
+	defer s.old.mu.Unlock()
+	if len(s.old.jobs) != 1 {
+		t.Fatalf("%d jobs", len(s.old.jobs))
+	}
+	for _, j := range s.old.jobs {
+		return j.done
+	}
+	return ""
+}
+
 // A server sharing the cache that finishes an older copy leaves a newer one alone,
 // and a server whose copy was deleted makes it again.
 func TestServeOldSharedNewer(t *testing.T) {
@@ -464,9 +480,7 @@ func TestServeOldSharedNewer(t *testing.T) {
 		t.Fatalf("a: %d", code)
 	}
 	a.old.busy.Wait()
-	b.old.mu.Lock()
-	newer := b.old.jobs[src].done
-	b.old.mu.Unlock()
+	newer := onlyCopy(t, b)
 	if _, err := os.Stat(newer); err != nil {
 		t.Errorf("a deleted b's newer copy: %v", err)
 	}
@@ -513,9 +527,7 @@ func TestServeOldLeftovers(t *testing.T) {
 		t.Errorf("the live folder was removed: %v", err)
 	}
 	// A file that is gone: its copy goes at the next conversion.
-	s.old.mu.Lock()
-	copy := s.old.jobs[filepath.Join(dir, "old.trak")].done
-	s.old.mu.Unlock()
+	copy := onlyCopy(t, s)
 	os.WriteFile(filepath.Join(dir, "other.trak"), oldVector(t, "004-nested.trak"), 0o644)
 	os.Remove(filepath.Join(dir, "old.trak"))
 	if code := waitServed(t, s, "other.trak"); code != 200 {
