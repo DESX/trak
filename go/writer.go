@@ -204,14 +204,35 @@ func (w *Writer) writeSchema(head, schema string, start int64) error {
 
 func (w *Writer) write(b []byte) error {
 	hold := w.bulk || w.group != nil
+	size := w.out.length()
 	if err := w.out.write(b, hold); err != nil {
+		if !hold {
+			w.undo(size) // part of it may be there
+		}
 		return err
 	}
 	if hold {
 		return nil
 	}
-	return w.sync()
+	if err := w.sync(); err != nil {
+		// The append isn't kept, so it must not be in the file either: a caller that
+		// tries again would have it twice, and the system may never write its pages.
+		w.undo(size)
+		return err
+	}
+	return nil
 }
+
+// undo cuts off what was written after size, as best it can.
+func (w *Writer) undo(size int64) {
+	if err := w.out.cut(size); err == nil && w.opt.Sync {
+		fsync(w.out.fh)
+	}
+	w.forget(size)
+}
+
+// fsync is (*os.File).Sync; tests make it fail.
+var fsync = (*os.File).Sync
 
 // sync is fsync when Options.Sync asks for it. If it fails, the bytes may or
 // may not be there, so nothing can follow them.
@@ -219,7 +240,7 @@ func (w *Writer) sync() error {
 	if !w.opt.Sync {
 		return nil
 	}
-	if err := w.out.fh.Sync(); err != nil {
+	if err := fsync(w.out.fh); err != nil {
 		w.fail(err)
 		return err
 	}

@@ -71,4 +71,8 @@ var (
 	ErrClosed = errors.New("trak: closed")
 	// ErrNotFound is returned for a path, item or version that doesn't exist.
 	ErrNotFound = errors.New("trak: not found")
+	// ErrCutBack is returned by Refresh when appends the File read are no longer in
+	// the file: a writer whose fsync failed cut them off, or the file was replaced.
+	// The File shows them still; open the file again.
+	ErrCutBack = errors.New("trak: appends read before are no longer in the file")
 )

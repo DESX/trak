@@ -32,6 +32,9 @@ func (f *File) Refresh() (bool, error) {
 		if sizeRead != nil {
 			sizeRead(f.fh.Name())
 		}
+		if err := f.stillThere(st.Size()); err != nil {
+			return false, err
+		}
 		if st.Size() <= f.Size() {
 			f.mu.Lock()
 			f.seen = st.Size() // a writer may have cut off a torn append
@@ -52,6 +55,25 @@ func (f *File) Refresh() (bool, error) {
 	}
 	f.changed()
 	return true, nil
+}
+
+// stillThere reports ErrCutBack if the file, now of the given size, no longer holds
+// the last record this File read where it read it.
+func (f *File) stillThere(size int64) error {
+	f.mu.Lock()
+	end, version := f.st.size, f.st.version()
+	f.mu.Unlock()
+	if size < end {
+		return fmt.Errorf("%w: the file is %d bytes, and %d were read", ErrCutBack, size, end)
+	}
+	if end <= firstRecord {
+		return nil
+	}
+	r, err := (&window{f: f, size: 1 << 10}).rawRecord(end) // a small read first: Refresh polls
+	if err != nil || r.kind != recSchema && (r.Version != version || r.More) {
+		return fmt.Errorf("%w: version %d isn't at byte %d now", ErrCutBack, version, end)
+	}
+	return nil
 }
 
 // changed wakes everything that waits for a new version.

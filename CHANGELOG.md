@@ -17,9 +17,14 @@ Nothing that worked in 2.0.0 stops working.
 
 - `Writer.Batch`: `Bulk` with its own handle. Other goroutines' appends wait until it
   returns, so with `Options.Sync` an append that returns is on disk (DECISIONS E46).
+- `ErrCutBack`: `Refresh` returns it when appends the `File` read are no longer in the
+  file, so that a follower opens it again instead of showing them for good.
 
 ### Fixed
 
+- An append whose fsync fails is cut off again before the error is returned, so a caller
+  that opens the file again and retries has it once, and the system can't leave its
+  pages unwritten under later appends.
 - `Bulk`'s docs say that every append made while it runs, from any goroutine, is held
   in memory until it returns, also with `Options.Sync`: before, an `Append` beside a
   `Bulk` returned a version that a crash could lose.

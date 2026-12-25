@@ -307,7 +307,7 @@ type Hit struct {
 
 ### Errors
 
-`trak.ErrNotFound`, `trak.ErrLocked`, `trak.ErrClosed`, `*trak.ValueError` (a value that doesn't fit the schema), `*trak.SchemaError`, `*trak.FormatError`. Use `errors.Is` and `errors.As`.
+`trak.ErrNotFound`, `trak.ErrLocked`, `trak.ErrClosed`, `trak.ErrCutBack` (from `Refresh`: appends it read were cut off, after a failed fsync, or the file was replaced; open it again), `*trak.ValueError` (a value that doesn't fit the schema), `*trak.SchemaError`, `*trak.FormatError`. Use `errors.Is` and `errors.As`.
 
 ## 3. The smaller header
 
