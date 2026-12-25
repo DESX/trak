@@ -466,6 +466,8 @@ export class TrakFile {
     let lo = from; // where buf starts
     let mem = new Uint8Array(0); // the buffer, which buf is the start of
     let buf = mem;
+    let long = false; // in a line held in part
+    let head = false; // and its start is like a record's
     for (let at = 0; lo + at < size; ) {
       let n = buf.indexOf(10, at) + 1;
       if (n === 0) {
@@ -476,6 +478,10 @@ export class TrakFile {
           if (buf.length - at > MAX_LINE) {
             if (hasRemains(latin1.decode(buf.subarray(at)), version)) {
               return new FormatError(`the file is damaged here: a record follows at byte ${lo + at}`, next);
+            }
+            if (!long) {
+              const part = buf.subarray(at);
+              [long, head] = [true, lineStart(part, Math.max(recordIn(latin1.decode(part)), 0))];
             }
             at = buf.length - MAX_LINE / 2;
           }
@@ -497,7 +503,14 @@ export class TrakFile {
       const end = lo + n;
       at = n;
       const line = latin1.decode(bytes);
-      if (line.endsWith("\n")) {
+      if (long) {
+        // The rest of a line too long for a record. The file may end in it: then it
+        // ends in a whole line, and isn't torn.
+        if (line.endsWith("\n") && end === size && head) {
+          return new FormatError(`the file is damaged here: the last line, which ends whole, is ${end - next} bytes long`, next);
+        }
+        long = false;
+      } else if (line.endsWith("\n")) {
         // A record can also stand behind other bytes on its line: one without a body,
         // when the LF before it is damaged.
         const i = Math.max(recordIn(line), 0);

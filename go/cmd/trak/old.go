@@ -32,7 +32,9 @@ type converted struct {
 	busy  sync.WaitGroup  // conversions queued or running
 	retry time.Duration   // after a failure that isn't the file's
 
-	opening func() // for tests: called just before a copy is opened
+	opening func()        // for tests: called just before a copy is opened
+	reading func()        // for tests: called just before the converter starts
+	idle    time.Duration // see idle
 }
 
 type job struct {
@@ -44,13 +46,13 @@ type job struct {
 }
 
 func newConverted(dir string) *converted {
-	c := &converted{dir: dir, jobs: map[string]*job{}, one: make(chan struct{}, 1), retry: 30 * time.Second}
+	c := &converted{dir: dir, jobs: map[string]*job{}, one: make(chan struct{}, 1), retry: 30 * time.Second, idle: idle}
 	c.clean()
 	return c
 }
 
 // idle is how long a conversion's folder may go unwritten before it counts as left
-// by a server that stopped: a conversion writes all the time.
+// by a server that stopped: a conversion marks it all the time.
 const idle = 10 * time.Minute
 
 // clean removes what conversions that never finished left in the cache: folders, and
@@ -61,7 +63,7 @@ const idle = 10 * time.Minute
 func (c *converted) clean() {
 	parts, _ := filepath.Glob(filepath.Join(c.dir, "*.part*"))
 	for _, p := range parts {
-		if time.Since(lastWrite(p)) > idle {
+		if time.Since(lastWrite(p)) > c.idle {
 			os.RemoveAll(p)
 		}
 	}
@@ -162,6 +164,16 @@ func (c *converted) openNow(src string) (f *os.File, msg string, failed, now boo
 		}
 		c.jobs[src] = j
 	}
+	// Another server sharing the cache may have made the copy of the file as it is now.
+	if now := filepath.Join(c.dir, key); !j.running && j.done != now {
+		if f, err := os.Open(now); err == nil {
+			if j.done != "" && older(j.done, now) {
+				c.stale = append(c.stale, j.done)
+			}
+			j.key, j.done, j.err, j.again = key, now, nil, time.Time{}
+			return f, "", false, true
+		}
+	}
 	if j.done != "" {
 		if c.opening != nil {
 			c.opening()
@@ -257,6 +269,25 @@ func (c *converted) convert(src, key string) (string, error) {
 		return "", err
 	}
 	defer os.RemoveAll(part)
+	// The converter may read for a long time before it writes: the folder's time says
+	// meanwhile that it is at work, so that no server's clean removes it.
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		t := time.NewTicker(c.idle / 10)
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case now := <-t.C:
+				os.Chtimes(part, now, now)
+			}
+		}
+	}()
+	if c.reading != nil {
+		c.reading()
+	}
 	tmp := filepath.Join(part, "copy.trak")
 	if _, err := convert.File(src, tmp); err != nil {
 		return "", err

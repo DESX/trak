@@ -604,3 +604,59 @@ func TestServeOldOpenWhileReplaced(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// A conversion that reads for longer than the idle time before it writes keeps its
+// folder: no clean removes it meanwhile.
+func TestServeOldLongRead(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "old.trak"), oldVector(t, "001-ci.trak"), 0o644)
+	s, _ := newServer(dir, t.TempDir())
+	defer s.old.busy.Wait()
+	s.old.idle = 50 * time.Millisecond
+	done := make(chan struct{})
+	s.old.reading = func() {
+		for range 20 { // another server's clean, while this one reads
+			time.Sleep(15 * time.Millisecond)
+			s.old.clean()
+		}
+		close(done)
+	}
+	fetch(t, s, "GET", "/viewer/files/old.trak", nil)
+	<-done
+	if code := waitServed(t, s, "old.trak"); code != 200 {
+		t.Errorf("the conversion's folder was removed while it read: %d", code)
+	}
+}
+
+// Two servers on one cache, after the file changed: when one deletes the other's
+// copy, the other serves the copy already made, without converting again.
+func TestServeOldSharedAfterChange(t *testing.T) {
+	dir, cache := t.TempDir(), t.TempDir()
+	src := filepath.Join(dir, "old.trak")
+	os.WriteFile(src, oldVector(t, "001-ci.trak"), 0o644)
+	a, _ := newServer(dir, cache)
+	b, _ := newServer(dir, cache)
+	defer a.old.busy.Wait()
+	defer b.old.busy.Wait()
+	for _, s := range []*server{a, b} {
+		if code := waitServed(t, s, "old.trak"); code != 200 {
+			t.Fatal(code)
+		}
+		s.old.busy.Wait()
+	}
+	later := time.Now().Add(time.Hour)
+	os.Chtimes(src, later, later)
+	if code := waitServed(t, a, "old.trak"); code != 200 { // a makes the new copy, and deletes the old one
+		t.Fatal(code)
+	}
+	a.old.busy.Wait()
+	ran := false
+	b.old.reading = func() { ran = true }
+	if res := fetch(t, b, "GET", "/viewer/files/old.trak", nil); res.StatusCode != 200 {
+		t.Errorf("b answers %d", res.StatusCode)
+	}
+	b.old.busy.Wait()
+	if ran {
+		t.Error("b converted the file again")
+	}
+}
