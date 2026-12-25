@@ -1043,36 +1043,41 @@ func (f *File) Damage() error {
 // When in doubt the file is damaged, since cutting can't be undone.
 //
 // It looks at what the last advance saw.
-func (f *File) damage() error {
+func (f *File) damage() error { return f.damageIn(1 << 20) }
+
+// damageIn is damage, reading the tail in pieces of the given size: what it holds
+// at once is a piece, or the longest line, not the tail, which in a file damaged
+// near its start is nearly all of it.
+func (f *File) damageIn(piece int) error {
 	f.mu.Lock() // a Refresh must not move the state meanwhile
 	defer f.mu.Unlock()
 	from := f.st.size
 	if f.seen <= from {
 		return nil
 	}
-	tail, err := f.read(from, f.seen-from)
-	if err != nil {
-		return err
-	}
+	tail := &lines{f: f, pos: from, start: from, end: f.seen, piece: piece}
 	// Follow the records that chain on from the last valid one. Lines of a group
 	// that go on are passed over: if the group never ends, it is torn, and cut
 	// off whole; if a line ends it, that line is what is wrong.
 	next, version := from, f.st.version()
-	for at := 0; at < len(tail); {
-		n := bytes.IndexByte(tail[at:], '\n') + 1
-		if n == 0 {
-			n = len(tail) - at // the last line, which was not finished
+	for {
+		line, start, err := tail.next()
+		if err != nil {
+			return err
 		}
-		line := tail[at : at+n]
-		at += n
+		if line == nil {
+			return nil
+		}
+		n := len(line)
+		end := start + int64(n)
 		if line[n-1] == '\n' {
 			// A record can also stand behind other bytes on its line: one without a
 			// body, when the LF before it is damaged.
 			i := max(recordIn(line), 0)
-			r, err := parseLine(line[i:], from+int64(at), firstRecord)
+			r, err := parseLine(line[i:], end, firstRecord)
 			switch {
 			case err != nil:
-				if at == len(tail) && isLineStart(line[i:]) {
+				if end == f.seen && isLineStart(line[i:]) {
 					return err // the file ends in a whole line, so it isn't torn
 				}
 			case i == 0 && r.Start == next && r.More && r.Version == version+1:
@@ -1084,15 +1089,62 @@ func (f *File) damage() error {
 				}
 				next, version = r.End, f.st.version()
 				continue
-			case at == len(tail), r.kind == recSchema && !(len(r.vals) == 1 && r.vals[0] == 0):
+			case end == f.seen, r.kind == recSchema && !(len(r.vals) == 1 && r.vals[0] == 0):
 				return formatErr(next, "the file is damaged here: a whole record follows at byte %d", r.Footer)
 			}
 		}
 		if hasRemains(line, version) {
-			return formatErr(next, "the file is damaged here: a record follows at byte %d", from+int64(at-n))
+			return formatErr(next, "the file is damaged here: a record follows at byte %d", start)
 		}
 	}
-	return nil
+}
+
+// lines reads bytes of the file from start to end a line at a time, in pieces, into
+// one buffer. A line longer than maxLine is cut to its last maxLine/2 bytes: that is
+// where what is left of a record would be, and a record's own line is never that long.
+type lines struct {
+	f        *File
+	pos, end int64  // the next piece starts at pos
+	mem      []byte // the buffer
+	buf      []byte // read and not yet returned, from start; in mem
+	start    int64
+	piece    int
+}
+
+const maxLine = 8 << 20
+
+// next returns the next line and where it starts: the last one may lack its LF. It
+// returns nil after the last. The line is good until the next call.
+func (t *lines) next() ([]byte, int64, error) {
+	for {
+		i := bytes.IndexByte(t.buf, '\n')
+		if i < 0 && t.pos < t.end {
+			if len(t.buf) > maxLine {
+				cut := len(t.buf) - maxLine/2
+				t.buf, t.start = t.buf[cut:], t.start+int64(cut)
+			}
+			n := int(min(int64(t.piece), t.end-t.pos))
+			if cap(t.mem) < len(t.buf)+n {
+				t.mem = make([]byte, 0, max(2*cap(t.mem), len(t.buf)+n, 1<<16))
+			}
+			m := copy(t.mem[:cap(t.mem)], t.buf)
+			b := t.mem[:m+n]
+			if err := t.f.readInto(b[m:], t.pos); err != nil {
+				return nil, 0, err
+			}
+			t.buf, t.pos = b, t.pos+int64(n)
+			continue
+		}
+		if i < 0 {
+			i = len(t.buf) - 1 // the last line, which was not finished
+		}
+		if i < 0 {
+			return nil, 0, nil
+		}
+		line, at := t.buf[:i+1], t.start
+		t.buf, t.start = t.buf[i+1:], t.start+int64(i+1)
+		return line, at, nil
+	}
 }
 
 // hasRemains reports whether a line holds a record's line with a version after the

@@ -103,6 +103,7 @@ function lineStart(data, s) {
 }
 
 // Damage (SPEC §7), on lines decoded a byte to a character.
+const MAX_LINE = 8 << 20;
 const latin1 = new TextDecoder("latin1");
 const isLetter = (c) => /^[A-Za-z]$/.test(c);
 const STAMP = /^\d{8}T\d{6}\.\d{3}Z$/;
@@ -456,6 +457,9 @@ export class TrakFile {
       let n = buf.indexOf(10, at) + 1;
       if (n === 0) {
         if (lo + buf.length < size) {
+          // A line longer than MAX_LINE is cut to its last half: what is left of a
+          // record would be there, and a record's own line is never that long.
+          if (buf.length - at > MAX_LINE) at = buf.length - MAX_LINE / 2;
           const add = await this.blocks.read(lo + buf.length, Math.min(piece, size - lo - buf.length));
           const joined = new Uint8Array(buf.length - at + add.length);
           joined.set(buf.subarray(at));

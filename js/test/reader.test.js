@@ -263,3 +263,14 @@ for (const [what, text, version] of [
     assert.ok(reads < 2000, `${reads} requests`);
   });
 }
+
+test("a long tail without LF costs damage() a bounded part of it at once", { timeout: 20_000 }, async () => {
+  const head = counts(100);
+  const b = new Uint8Array(head.length + (20 << 20));
+  b.set(head);
+  const f = await TrakFile.open(new BytesSource(b));
+  assert.equal(f.version, 100);
+  const t0 = performance.now();
+  assert.equal(await f.damage(), null);
+  assert.ok(performance.now() - t0 < 5000, `damage() took ${Math.round(performance.now() - t0)} ms`);
+});

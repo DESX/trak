@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -237,6 +238,9 @@ func spoiled(t *testing.T, what, name string, b []byte, keep int, schema string)
 	var damage error
 	if rerr == nil {
 		damage = f.Damage()
+		if small := f.damageIn(5); (small == nil) != (damage == nil) && !errors.Is(small, io.ErrUnexpectedEOF) {
+			t.Errorf("%s: read whole, damage is %v; in pieces, %v", what, damage, small)
+		}
 		f.Close()
 	}
 	w, err := OpenWriter(name, schema, nil)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -435,5 +436,37 @@ func TestRefusedSchemaChangesNothing(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(name); !bytes.Equal(got, b) {
 		t.Errorf("the file has %d bytes, it had %d", len(got), len(b))
+	}
+}
+
+// Telling a damaged file from a torn one holds a bounded part of the tail at once:
+// one of many MB without LF, as a disk can leave after a crash, costs no more than
+// a short one.
+func TestLongTailInPieces(t *testing.T) {
+	name := temp(t)
+	w := create(t, name, countSchema, 1<<30)
+	for i := 0; i < 100; i++ {
+		app(t, w, "a", i)
+	}
+	w.Close()
+	b, _ := os.ReadFile(name)
+	junk := bytes.Repeat([]byte{0}, 80<<20)
+	os.WriteFile(name, append(b, junk...), 0o644)
+	f, err := Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if f.Version() != 100 {
+		t.Fatalf("version %d", f.Version())
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if err := f.Damage(); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&after)
+	if n := after.TotalAlloc - before.TotalAlloc; n > 40<<20 {
+		t.Errorf("after 80 MB of zeros, Damage allocated %d MB", n>>20)
 	}
 }
