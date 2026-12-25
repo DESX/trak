@@ -76,7 +76,13 @@ before(async () => {
     });
     server.on("exit", (code) => fail(new Error(`trak serve exited with ${code}`)));
   });
-  browser = await chromium.launch(process.env.TRAK_CHROMIUM ? { executablePath: process.env.TRAK_CHROMIUM } : {});
+  try {
+    browser = await chromium.launch(process.env.TRAK_CHROMIUM ? { executablePath: process.env.TRAK_CHROMIUM } : {});
+  } catch (e) {
+    // node --test only cancels the tests when this hook fails, and still exits 0.
+    process.exitCode = 1;
+    throw new Error(`no browser to test with (set TRAK_CHROMIUM to a Chromium): ${e.message}`);
+  }
 });
 
 after(async () => {
