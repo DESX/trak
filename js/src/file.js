@@ -185,6 +185,7 @@ export class TrakFile {
     // end → a parsed index line, bounded by the lines' length: parsed, a line
     // takes several times that, and in a file of many lists one can be 400 KB.
     this.indexes = new Cache(16 << 20, (x) => x.end - x.start);
+    this.heads = new Cache(1 << 14); // end → an index line's header, for walking over it
     this.segments = new Cache(64); // an index line's end → the appends before it
   }
 
@@ -229,6 +230,17 @@ export class TrakFile {
       const r = await this.rawRecord(end);
       if (r.kind !== "append") throw new FormatError("no append ends here", end);
       return layout(r, schemaAt(this.schemas, r.start).schema);
+    });
+  }
+
+  /** An index line's header: its version, time, links and schema, but no nodes. */
+  head(end) {
+    const whole = this.indexes.map.get(end);
+    if (whole) return whole.p;
+    return this.cached(this.heads, end, async () => {
+      const r = await this.rawRecord(end);
+      if (r.kind !== "index") throw new FormatError("no index line ends here", end);
+      return parseIndex(r, true);
     });
   }
 
@@ -625,8 +637,13 @@ export class TrakFile {
   /** The appends between the index line before x and x, oldest first. */
   segment(x) {
     return this.cached(this.segments, x.end, async () => {
-      const out = (await this.back(x.start, Math.max(x.prev, FIRST))).filter((r) => r.kind === "append").reverse();
+      const all = await this.back(x.start, Math.max(x.prev, FIRST));
+      if (all.some((r) => r.kind === "index")) throw new FormatError("the index line skips one before it", x.start);
+      const out = all.filter((r) => r.kind === "append").reverse();
       if (out[out.length - 1]?.version !== x.version) throw new FormatError(`the index line doesn't follow version ${x.version}`, x.start);
+      // Callers find a version by its place.
+      const bad = out.find((a, i) => a.version !== out[0].version + i);
+      if (bad) throw new FormatError(`version ${bad.version} is out of order`, bad.footer);
       return out;
     });
   }
@@ -634,10 +651,10 @@ export class TrakFile {
   /** The earliest index line at or before x that ok holds for; it holds for x. ok may be async. */
   async firstIndex(x, ok) {
     while (x.prev) {
-      let p = await this.index(x.prev);
+      let p = await this.head(x.prev);
       if (!(await ok(p))) break;
       x = p;
-      while (x.jump && (await ok((p = await this.index(x.jump))))) x = p;
+      while (x.jump && (await ok((p = await this.head(x.jump))))) x = p;
     }
     return x;
   }
@@ -708,7 +725,7 @@ export class TrakFile {
       const key = await this.indexKey(a, under);
       if ((await this.indexKey(tree, under)) === key) return tree.version + 1;
       const b = await this.firstIndex(tree, async (x) => x.version > a.version && (await this.indexKey(x, under)) !== key);
-      return b.prev ? (await this.index(b.prev)).version + 1 : 1;
+      return b.prev ? (await this.head(b.prev)).version + 1 : 1;
     }
     if (v > tree.version) return v;
     const p = await this.firstIndex(tree, (x) => x.version >= v);
@@ -724,6 +741,7 @@ export class TrakFile {
    * written anew, so a node's place, and a list's count, never come back.
    */
   async indexKey(x, under) {
+    if (!x.nodes) x = await this.index(x.end); // a header
     const ref = (r) => (r ? `${r.end}.${r.i}` : "-");
     const entry = (e) => `${e.count}:${ref(e.marks)}:${ref(e.root)}:${e.one ? `${e.one.end}/${ref(e.one.node)}` : "-"}`;
     let type = this.schema.root;
@@ -895,7 +913,10 @@ export class TObject {
     const indexed = tree && view.pos < tree.start ? await file.countBefore(e, view.pos) : e.count;
     const t = view.st.tail.get(path);
     const ends = t ? t.ends.slice(0, firstWhere(t.ends.length, (i) => t.ends[i] > view.pos)) : [];
-    return new TList(view, field, path, e, indexed, ends, await file.removedItems(e.marks, t?.marks ?? [], view.pos));
+    const removed = await file.removedItems(e.marks, t?.marks ?? [], view.pos);
+    const top = removed[removed.length - 1];
+    if (top >= indexed + ends.length) throw new FormatError(`index: ${path} has no item ${top} to remove`, view.pos);
+    return new TList(view, field, path, e, indexed, ends, removed);
   }
 
   /** A plain leaf at `rel` from here, in the append that holds the object. */
@@ -996,6 +1017,7 @@ export class TList {
         const it = this.field.item;
         if (it.kind === Kind.object) return new TObject(this.view, it.type, path, { type: it.type, end: e.end, node: e.node, removed: this.isRemoved(m) }, "");
         const r = await this.file.record(e.end);
+        if (r.leaves.length !== 1) throw new FormatError(`${path} should be a value`, r.footer);
         const p = r.leaves[0];
         return new TLeaf(this.file, it, path, r, r.start + p.off, p.n);
       }),

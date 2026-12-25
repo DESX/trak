@@ -23,7 +23,11 @@ export function levels(c) {
  *   { kind: "branch", kids: [{ first, node }] }
  *   { kind: "marks", prev, marks: [{ m, end }] }
  */
-export function parseIndex(r) {
+/**
+ * With head, only the header is read: enough to walk from one index line to another,
+ * and a damaged node in a line only passed over isn't met.
+ */
+export function parseIndex(r, head = false) {
   const bad = (msg) => new FormatError(`index: ${msg}`, r.at);
   const { vals, start, end } = r;
   let pos = 0;
@@ -62,6 +66,7 @@ export function parseIndex(r) {
   r.jump = back(next());
   r.schema = back(next());
   if (!r.k || !r.schema || (r.prev === 0) !== (r.k === 1) || (r.jump === 0) !== (jump(r.k) === 0)) throw bad("bad header");
+  if (head) return r;
   while (pos < vals.length) {
     const kind = ["object", "page", "branch", "marks"][next()];
     const n = { kind };

@@ -11,6 +11,14 @@ is separate since trak 2.0.
 
 ### Fixed
 
+- The JS reader reads a damaged file as the Go reader does. It read whole index lines it
+  only walked over, so a damaged one failed earlier versions that Go reads; it now reads
+  only their headers. And it accepted, and showed wrong values for, versions Go refuses:
+  it now checks, as Go does, that a stretch between index lines holds no index line and
+  only consecutive versions, that a removed item exists, and that a list's item is one
+  value. Found by `js/test/random-damage.sh`, which compares the two readers on files
+  spoiled at random, also while they grow.
+- `TestRandomDamage` takes `TRAK_SEED`, and a failure names it.
 - `File.Damage` and the JS `damage()` read what follows the last record in pieces, with
   one buffer. A line longer than 8 MiB is looked at for what is left of a record before
   all but its last 4 MiB are let go. A tail of 80 MB
