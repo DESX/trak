@@ -1,0 +1,502 @@
+[
+ {
+  "id": "base",
+  "test": "cd go && go vet ./... >/dev/null && go test -count=1 -skip TestEmbeddedUIIsFresh ./...",
+  "timeout": 90
+ },
+ {
+  "id": "f1",
+  "file": "go/file.go",
+  "find": "if major != \"2\" || int64(nl+1) != firstRecord {",
+  "replace": "if _ = major; int64(nl+1) != firstRecord {",
+  "test": "cd go && go test -count=1 .",
+  "why": "other major accepted",
+  "timeout": 90
+ },
+ {
+  "id": "f3",
+  "file": "go/file.go",
+  "find": "\t\tif data[len(data)-1] != '\\n' {\n\t\t\treturn nil, formatErr(end, \"no record ends here\")\n\t\t}\n\t\tif r, whole",
+  "replace": "\t\tif r, whole",
+  "test": "cd go && go test -count=1 .",
+  "why": "lineAt does not check LF",
+  "timeout": 90
+ },
+ {
+  "id": "f6",
+  "file": "go/file.go",
+  "find": "\tif r.kind != recAppend {\n\t\treturn nil, formatErr(end, \"no append ends here\")",
+  "replace": "\tif false {\n\t\treturn nil, formatErr(end, \"no append ends here\")",
+  "test": "cd go && go test -count=1 .",
+  "why": "record() takes index line",
+  "timeout": 90
+ },
+ {
+  "id": "f9",
+  "file": "go/file.go",
+  "find": "\tif r.Start != st.size {\n\t\treturn formatErr(r.Start, \"a gap before this record\")",
+  "replace": "\tif r.Start < st.size {\n\t\treturn formatErr(r.Start, \"a gap before this record\")",
+  "test": "cd go && go test -count=1 .",
+  "why": "gap accepted",
+  "timeout": 90
+ },
+ {
+  "id": "f12",
+  "file": "go/file.go",
+  "find": "if r.Time.UnixMilli() < st.ms() && st.version() > 0 {",
+  "replace": "if r.Time.UnixMilli() < st.ms() && st.version() > 1 {",
+  "test": "cd go && go test -count=1 .",
+  "why": "time back at v2",
+  "timeout": 90
+ },
+ {
+  "id": "f15",
+  "file": "go/file.go",
+  "find": "\t\tif r.m >= count {",
+  "replace": "\t\tif r.m > count {",
+  "test": "cd go && go test -count=1 .",
+  "why": "remove an item that doesn't exist",
+  "timeout": 90
+ },
+ {
+  "id": "f18",
+  "file": "go/file.go",
+  "find": "if n := len(recent); n > 0 && v >= recent[0].Version && v <= recent[n-1].Version {",
+  "replace": "if n := len(recent); n > 0 && v > recent[0].Version && v <= recent[n-1].Version {",
+  "test": "cd go && go test -count=1 .",
+  "why": "around misses first recent",
+  "timeout": 90
+ },
+ {
+  "id": "f21",
+  "file": "go/file.go",
+  "find": "\tif err == nil && v < seg[0].Version {",
+  "replace": "\tif false {",
+  "test": "cd go && go test -count=1 .",
+  "why": "missing version not detected",
+  "timeout": 90
+ },
+ {
+  "id": "f24",
+  "file": "go/file.go",
+  "find": "if c.used+w > c.max && len(c.cur) > 0 {",
+  "replace": "if c.used+w > c.max && len(c.cur) > 1<<30 {",
+  "test": "cd go && go test -count=1 .",
+  "why": "cache never evicts (memory)",
+  "timeout": 90
+ },
+ {
+  "id": "f27",
+  "file": "go/file.go",
+  "find": "\tif f.seen <= from {\n\t\treturn nil",
+  "replace": "\tif f.seen <= from+1<<40 {\n\t\treturn nil",
+  "test": "cd go && go test -count=1 .",
+  "why": "damage check skipped",
+  "timeout": 90
+ },
+ {
+  "id": "f30",
+  "file": "go/file.go",
+  "find": "\t\tif r.kind == recIndex {\n\t\t\treturn nil, formatErr(x.Start, \"the index line skips one before it\")",
+  "replace": "\t\tif false {\n\t\t\treturn nil, formatErr(x.Start, \"the index line skips one before it\")",
+  "test": "cd go && go test -count=1 .",
+  "why": "skipped index line",
+  "timeout": 90
+ },
+ {
+  "id": "f33",
+  "file": "go/file.go",
+  "find": "if r.kind != recAppend || r.More || r.Version != x.Version || !r.Time.Equal(x.Time) {",
+  "replace": "if r.kind != recAppend || r.Version != x.Version || !r.Time.Equal(x.Time) {",
+  "test": "cd go && go test -count=1 .",
+  "why": "index inside open group accepted",
+  "timeout": 90
+ },
+ {
+  "id": "w1",
+  "file": "go/writer.go",
+  "find": "\tif err := lockFile(fh); err != nil {\n\t\treturn nil, err\n\t}",
+  "replace": "\tlockFile(fh)",
+  "test": "cd go && go test -count=1 .",
+  "why": "second writer not refused",
+  "timeout": 90
+ },
+ {
+  "id": "w3",
+  "file": "go/writer.go",
+  "find": "\tif !w.opt.Sync {\n\t\treturn nil",
+  "replace": "\tif true {\n\t\treturn nil",
+  "test": "cd go && go test -count=1 .",
+  "why": "fsync never done",
+  "timeout": 90
+ },
+ {
+  "id": "w6",
+  "file": "go/writer.go",
+  "find": "\tif err := w.damage(); err != nil {\n\t\treturn nil, err",
+  "replace": "\tif err := w.damage(); false {\n\t\treturn nil, err",
+  "test": "cd go && go test -count=1 .",
+  "why": "writer appends to damaged file",
+  "timeout": 90
+ },
+ {
+  "id": "w9",
+  "file": "go/writer.go",
+  "find": "if y := time.UnixMilli(ms).UTC().Year(); y < 1 || y > 9999 {",
+  "replace": "if y := time.UnixMilli(ms).UTC().Year(); y < 1 {",
+  "test": "cd go && go test -count=1 .",
+  "why": "year 10000 written",
+  "timeout": 90
+ },
+ {
+  "id": "w13",
+  "file": "go/writer.go",
+  "find": "if len(st.recent) >= w.indexEvery || w.out.size-base >= indexBytes {",
+  "replace": "if len(st.recent) > w.indexEvery || w.out.size-base >= indexBytes {",
+  "test": "cd go && go test -count=1 .",
+  "why": "index one append late",
+  "timeout": 90
+ },
+ {
+  "id": "w15",
+  "file": "go/writer.go",
+  "find": "\t\tif err := w.writeIndex(st); err != nil && w.bulk {",
+  "replace": "\t\tif err := w.writeIndex(st); err != nil && false {",
+  "test": "cd go && go test -count=1 .",
+  "why": "bulk index failure not fatal",
+  "timeout": 90
+ },
+ {
+  "id": "w18",
+  "file": "go/writer.go",
+  "find": "\tif size >= disk {\n\t\to.held = o.held[:size-disk]",
+  "replace": "\tif size > disk {\n\t\to.held = o.held[:size-disk]",
+  "test": "cd go && go test -count=1 .",
+  "why": "cut at disk boundary",
+  "timeout": 90
+ },
+ {
+  "id": "w21",
+  "file": "go/writer.go",
+  "find": "\tif err == nil {\n\t\terr = g.err // fn may have passed over it",
+  "replace": "\tif false {\n\t\terr = g.err // fn may have passed over it",
+  "test": "cd go && go test -count=1 .",
+  "why": "group error swallowed",
+  "timeout": 90
+ },
+ {
+  "id": "w24",
+  "file": "go/writer.go",
+  "find": "\t\tif err := w.sync(); err != nil {\n\t\t\treturn err\n\t\t}\n\t}\n\tw.File.mu.Lock()\n\tlast.More = false",
+  "replace": "\t\tw.sync()\n\t}\n\tw.File.mu.Lock()\n\tlast.More = false",
+  "test": "cd go && go test -count=1 .",
+  "why": "group fsync error dropped",
+  "timeout": 90
+ },
+ {
+  "id": "w27",
+  "file": "go/writer.go",
+  "find": "\tif g.done {\n\t\treturn fmt.Errorf(\"trak: the group is over\")",
+  "replace": "\tif false {\n\t\treturn fmt.Errorf(\"trak: the group is over\")",
+  "test": "cd go && go test -count=1 .",
+  "why": "group used after end",
+  "timeout": 90
+ },
+ {
+  "id": "w30",
+  "file": "go/writer.go",
+  "find": "\t\tif !slices.Contains(f.Words, string(s)) {",
+  "replace": "\t\tif _ = slices.Contains[[]string]; len(s) == 0 {",
+  "test": "cd go && go test -count=1 .",
+  "why": "bad enum value accepted",
+  "timeout": 90
+ },
+ {
+  "id": "w33",
+  "file": "go/writer.go",
+  "find": "\tif i < len(s) && s[i] == '0' {\n\t\ti++\n\t}",
+  "replace": "\tif false {\n\t\ti++\n\t}",
+  "test": "cd go && go test -count=1 .",
+  "why": "leading zero num",
+  "timeout": 90
+ },
+ {
+  "id": "fmt1",
+  "file": "go/format.go",
+  "find": "if len(line) < 8 || line[len(line)-1] != '\\n' {",
+  "replace": "if len(line) < 8 {",
+  "test": "cd go && go test -count=1 .",
+  "why": "line without LF",
+  "timeout": 90
+ },
+ {
+  "id": "fmt3",
+  "file": "go/format.go",
+  "find": "err != nil || r.Version == 0 || parts[1][0] == '0'",
+  "replace": "err != nil || parts[1][0] == '0'",
+  "test": "cd go && go test -count=1 .",
+  "why": "version 0 accepted",
+  "timeout": 90
+ },
+ {
+  "id": "fmt6",
+  "file": "go/format.go",
+  "find": "if len(vals) == 0 || vals[0] > uint64(start-floor) {",
+  "replace": "if len(vals) == 0 || vals[0] > uint64(start) {",
+  "test": "cd go && go test -count=1 .",
+  "why": "body length past file start",
+  "timeout": 90
+ },
+ {
+  "id": "fmt8",
+  "file": "go/format.go",
+  "find": "if r.Start != r.Footer || len(r.vals) > 0 {",
+  "replace": "if len(r.vals) > 0 {",
+  "test": "cd go && go test -count=1 .",
+  "why": "removal with a body",
+  "timeout": 90
+ },
+ {
+  "id": "fmt11",
+  "file": "go/format.go",
+  "find": "\tif pos != len(r.vals) {",
+  "replace": "\tif pos > len(r.vals) {",
+  "test": "cd go && go test -count=1 .",
+  "why": "extra lengths accepted",
+  "timeout": 90
+ },
+ {
+  "id": "fmt13",
+  "file": "go/format.go",
+  "find": "return int64(rel) + 9, int64(rel) + 11",
+  "replace": "return int64(rel) + 9, int64(rel) + 10",
+  "test": "cd go && go test -count=1 .",
+  "why": "text frame size",
+  "timeout": 90
+ },
+ {
+  "id": "v1",
+  "file": "go/view.go",
+  "find": "l.removed[mid]-uint64(mid) <= row {",
+  "replace": "l.removed[mid]-uint64(mid) < row {",
+  "test": "cd go && go test -count=1 .",
+  "why": "Number off by one",
+  "timeout": 90
+ },
+ {
+  "id": "v3",
+  "file": "go/view.go",
+  "find": "return l.ends[i] > a.End }))",
+  "replace": "return l.ends[i] >= a.End }))",
+  "test": "cd go && go test -count=1 .",
+  "why": "After tail boundary",
+  "timeout": 90
+ },
+ {
+  "id": "v6",
+  "file": "go/view.go",
+  "find": "\tif uint64(m) >= l.Count() {\n\t\treturn nil, notFound",
+  "replace": "\tif uint64(m) > l.Count() {\n\t\treturn nil, notFound",
+  "test": "cd go && go test -count=1 .",
+  "why": "Item one past end",
+  "timeout": 90
+ },
+ {
+  "id": "v8",
+  "file": "go/view.go",
+  "find": "\tif m%fanout >= uint64(len(page.items)) {",
+  "replace": "\tif false {",
+  "test": "cd go && go test -count=1 .",
+  "why": "missing page item panics",
+  "timeout": 90
+ },
+ {
+  "id": "v11",
+  "file": "go/view.go",
+  "find": "\t\tfor next < len(l.removed) && l.removed[next] == m {",
+  "replace": "\t\tif next < len(l.removed) && l.removed[next] == m {",
+  "test": "cd go && go test -count=1 .",
+  "why": "Range steps over only one adjacent removal",
+  "timeout": 90
+ },
+ {
+  "id": "fo1",
+  "file": "go/follow.go",
+  "find": "\tif st.Size() <= f.Size() {",
+  "replace": "\tif st.Size() < f.Size() {",
+  "test": "cd go && go test -count=1 .",
+  "why": "refresh at same size",
+  "timeout": 90
+ },
+ {
+  "id": "fo4",
+  "file": "go/follow.go",
+  "find": "\t\tif v > after {\n\t\t\treturn v, nil",
+  "replace": "\t\tif v >= after {\n\t\t\treturn v, nil",
+  "test": "cd go && go test -count=1 .",
+  "why": "Wait returns at once",
+  "timeout": 90
+ },
+ {
+  "id": "fo6",
+  "file": "go/follow.go",
+  "find": "\t\t\tif a.Version > upTo {\n\t\t\t\treturn nil",
+  "replace": "\t\t\tif a.Version > upTo+1 {\n\t\t\t\treturn nil",
+  "test": "cd go && go test -count=1 .",
+  "why": "Changes returns one past upTo",
+  "timeout": 90
+ },
+ {
+  "id": "fo8",
+  "file": "go/follow.go",
+  "find": "(len(path) == len(under) || path[len(under)] == '.')",
+  "replace": "true",
+  "test": "cd go && go test -count=1 .",
+  "why": "isUnder prefix match (a.b matches a.bc)",
+  "timeout": 90
+ },
+ {
+  "id": "s1",
+  "file": "go/cmd/trak/serve.go",
+  "find": "\tif clean != rel || strings.Contains(rel, \"\\\\\") {",
+  "replace": "\tif strings.Contains(rel, \"\\\\\") {",
+  "test": "cd go && go test -count=1 -skip TestEmbeddedUIIsFresh ./cmd/trak",
+  "why": "uncleaned path (..) accepted",
+  "timeout": 90
+ },
+ {
+  "id": "s3",
+  "file": "go/cmd/trak/serve.go",
+  "find": "if real != s.root && !strings.HasPrefix(real, s.root+string(filepath.Separator)) {",
+  "replace": "if real != s.root && !strings.HasPrefix(real, s.root) {",
+  "test": "cd go && go test -count=1 -skip TestEmbeddedUIIsFresh ./cmd/trak",
+  "why": "symlink to sibling dir with root as prefix escapes",
+  "timeout": 90
+ },
+ {
+  "id": "s5",
+  "file": "go/cmd/trak/serve.go",
+  "find": "|| off < 0 || n < 0 || off+n > size {",
+  "replace": "|| off < 0 || n < 0 {",
+  "test": "cd go && go test -count=1 -skip TestEmbeddedUIIsFresh ./cmd/trak",
+  "why": "range past end",
+  "timeout": 90
+ },
+ {
+  "id": "s7",
+  "file": "go/cmd/trak/serve.go",
+  "find": "\tif r.Method != http.MethodGet && r.Method != http.MethodHead {",
+  "replace": "\tif false {",
+  "test": "cd go && go test -count=1 -skip TestEmbeddedUIIsFresh ./cmd/trak",
+  "why": "POST accepted",
+  "timeout": 90
+ },
+ {
+  "id": "d1",
+  "file": "go/decode.go",
+  "find": "if rv.Kind() != reflect.Pointer || rv.IsNil() || rv.Elem().Kind() != reflect.Struct {",
+  "replace": "if rv.Kind() != reflect.Pointer || rv.Elem().Kind() != reflect.Struct {",
+  "test": "cd go && go test -count=1 .",
+  "why": "nil pointer panics",
+  "timeout": 90
+ },
+ {
+  "id": "d2",
+  "file": "go/decode.go",
+  "find": "if ferr != nil || x != math.Trunc(x) || x < -(1<<63) || x >= 1<<63 {",
+  "replace": "if ferr != nil || x < -(1<<63) || x >= 1<<63 {",
+  "test": "cd go && go test -count=1 .",
+  "why": "fraction into int",
+  "timeout": 90
+ },
+ {
+  "id": "d4",
+  "file": "go/decode.go",
+  "find": "if ferr != nil || x < 0 || x != math.Trunc(x) || x >= 1<<64 {",
+  "replace": "if ferr != nil || x != math.Trunc(x) || x >= 1<<64 {",
+  "test": "cd go && go test -count=1 .",
+  "why": "negative into uint",
+  "timeout": 90
+ },
+ {
+  "id": "d7",
+  "file": "go/decode.go",
+  "find": "\t\t\t\tif d.r == nil || f.Optional && o.v.absent(d.r, o.prefix+path) {",
+  "replace": "\t\t\t\tif d.r == nil {",
+  "test": "cd go && go test -count=1 .",
+  "why": "absent optional object decoded as present",
+  "timeout": 90
+ },
+ {
+  "id": "ts1",
+  "file": "go/timestamp.go",
+  "find": "s[15] != '.' ||",
+  "replace": "",
+  "test": "cd go && go test -count=1 .",
+  "why": "timestamp '.' not checked",
+  "timeout": 90
+ },
+ {
+  "id": "ts3",
+  "file": "go/timestamp.go",
+  "find": "if err == nil && t.Year() == 0 {",
+  "replace": "if false && err == nil && t.Year() == 0 {",
+  "test": "cd go && go test -count=1 .",
+  "why": "year 0 accepted",
+  "timeout": 90
+ },
+ {
+  "id": "c1",
+  "file": "go/check.go",
+  "find": "\tif f.st.open {\n\t\treturn formatErr(r.Start, \"an index line inside",
+  "replace": "\tif false {\n\t\treturn formatErr(r.Start, \"an index line inside",
+  "test": "cd go && go test -count=1 .",
+  "why": "check: index inside group",
+  "timeout": 90
+ },
+ {
+  "id": "c2",
+  "file": "go/check.go",
+  "find": "\tif !bytes.Equal(got, want) {",
+  "replace": "\tif _, _ = bytes.Equal, got; false && want == nil {",
+  "test": "cd go && go test -count=1 .",
+  "why": "check: wrong index line accepted",
+  "timeout": 90
+ },
+ {
+  "id": "c4",
+  "file": "go/check.go",
+  "find": "\t\tif len(c.schemas) == 0 {",
+  "replace": "\t\tif false {",
+  "test": "cd go && go test -count=1 .",
+  "why": "check: append before schema",
+  "timeout": 90
+ },
+ {
+  "id": "vlq1",
+  "file": "go/vlq.go",
+  "find": "if v < 26 {",
+  "replace": "if v <= 26 {",
+  "test": "cd go && go test -count=1 .",
+  "why": "VLQ single-letter boundary",
+  "timeout": 90
+ },
+ {
+  "id": "vlq3",
+  "file": "go/vlq.go",
+  "find": "if v > (math.MaxUint64-d)/26 {",
+  "replace": "if _ = math.MaxUint64 - d; false {",
+  "test": "cd go && go test -count=1 .",
+  "why": "overflow check dropped",
+  "timeout": 90
+ },
+ {
+  "id": "i1",
+  "file": "go/index.go",
+  "find": "(x.prev == 0) != (x.k == 1) || (x.jump == 0) != (Jump(x.k) == 0)",
+  "replace": "(x.prev == 0) != (x.k == 1)",
+  "test": "cd go && go test -count=1 .",
+  "why": "index jump link unchecked",
+  "timeout": 90
+ }
+]
