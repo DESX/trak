@@ -419,3 +419,188 @@ func TestServeOldShared(t *testing.T) {
 		t.Errorf("left behind: %v", left)
 	}
 }
+
+func oldVector(t *testing.T, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", "internal", "convert", "testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// waitServed asks for a file until it is served, and returns its status then.
+func waitServed(t *testing.T, s *server, path string) int {
+	t.Helper()
+	for i := 0; i < 1000; i++ {
+		res := fetch(t, s, "GET", "/viewer/files/"+path, nil)
+		if res.StatusCode != http.StatusServiceUnavailable {
+			return res.StatusCode
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return http.StatusServiceUnavailable
+}
+
+// A server sharing the cache that finishes an older copy leaves a newer one alone,
+// and a server whose copy was deleted makes it again.
+func TestServeOldSharedNewer(t *testing.T) {
+	dir, cache := t.TempDir(), t.TempDir()
+	src := filepath.Join(dir, "old.trak")
+	os.WriteFile(src, oldVector(t, "001-ci.trak"), 0o644)
+	t1, t2 := time.Now().Add(-time.Hour), time.Now()
+	os.Chtimes(src, t2, t2)
+	b, _ := newServer(dir, cache)
+	defer b.old.busy.Wait()
+	if code := waitServed(t, b, "old.trak"); code != 200 {
+		t.Fatalf("b: %d", code)
+	}
+	b.old.busy.Wait()
+	// a sees the file as it was before, and makes that copy late.
+	os.Chtimes(src, t1, t1)
+	a, _ := newServer(dir, cache)
+	defer a.old.busy.Wait()
+	if code := waitServed(t, a, "old.trak"); code != 200 {
+		t.Fatalf("a: %d", code)
+	}
+	a.old.busy.Wait()
+	b.old.mu.Lock()
+	newer := b.old.jobs[src].done
+	b.old.mu.Unlock()
+	if _, err := os.Stat(newer); err != nil {
+		t.Errorf("a deleted b's newer copy: %v", err)
+	}
+	// Someone deletes b's copy: b makes it again rather than wait for ever.
+	os.Chtimes(src, t2, t2)
+	os.Remove(newer)
+	if code := waitServed(t, b, "old.trak"); code != 200 {
+		t.Errorf("b, after its copy was deleted: %d", code)
+	}
+}
+
+// What a conversion that never finished left is removed while the server runs; a
+// folder another server is still writing to is not.
+func TestServeOldLeftovers(t *testing.T) {
+	dir, cache := t.TempDir(), t.TempDir()
+	os.WriteFile(filepath.Join(dir, "old.trak"), oldVector(t, "001-ci.trak"), 0o644)
+	long := time.Now().Add(-time.Hour)
+	dead := filepath.Join(cache, "x.trak.part-1")
+	os.Mkdir(dead, 0o700)
+	os.WriteFile(filepath.Join(dead, "copy.trak"), []byte("trak 2.0\n"), 0o644)
+	os.Chtimes(filepath.Join(dead, "copy.trak"), long, long)
+	os.Chtimes(dead, long, long)
+	earlier := filepath.Join(cache, "y-1-2.trak.part") // as an earlier server named them
+	os.WriteFile(earlier, []byte("trak 2.0\n"), 0o644)
+	os.Chtimes(earlier, long, long)
+	live := filepath.Join(cache, "z.trak.part-2")
+	os.Mkdir(live, 0o700)
+	os.WriteFile(filepath.Join(live, "copy.trak"), []byte("trak 2.0\n"), 0o644)
+	s, _ := newServer(dir, cache)
+	defer s.old.busy.Wait()
+	// Made after the server started, as a crash while it runs leaves them.
+	os.Mkdir(dead+"b", 0o700)
+	os.Chtimes(dead+"b", long, long)
+	if code := waitServed(t, s, "old.trak"); code != 200 {
+		t.Fatal(code)
+	}
+	s.old.busy.Wait()
+	for _, p := range []string{dead, earlier, dead + "b"} {
+		if _, err := os.Stat(p); err == nil {
+			t.Errorf("%s is left", filepath.Base(p))
+		}
+	}
+	if _, err := os.Stat(live); err != nil {
+		t.Errorf("the live folder was removed: %v", err)
+	}
+	// A file that is gone: its copy goes at the next conversion.
+	s.old.mu.Lock()
+	copy := s.old.jobs[filepath.Join(dir, "old.trak")].done
+	s.old.mu.Unlock()
+	os.WriteFile(filepath.Join(dir, "other.trak"), oldVector(t, "004-nested.trak"), 0o644)
+	os.Remove(filepath.Join(dir, "old.trak"))
+	if code := waitServed(t, s, "other.trak"); code != 200 {
+		t.Fatal(code)
+	}
+	s.old.busy.Wait()
+	if _, err := os.Stat(copy); err == nil {
+		t.Error("the copy of a file that is gone is kept")
+	}
+}
+
+// The listing keeps a description only for the file as it is, and no error that can
+// pass: a file this user couldn't read, a 1.2 file replaced while its copy was made.
+func TestServeListingCache(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "a.trak"), vector(t), 0o644)
+	os.WriteFile(filepath.Join(dir, "old.trak"), oldVector(t, "001-ci.trak"), 0o644)
+	s, _ := newServer(dir, t.TempDir())
+	defer s.old.busy.Wait()
+	list := func() map[string]fileEntry {
+		t.Helper()
+		var l listing
+		if err := json.NewDecoder(fetch(t, s, "GET", "/viewer/api/files", nil).Body).Decode(&l); err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]fileEntry{}
+		for _, f := range l.Files {
+			out[f.Name] = f
+		}
+		return out
+	}
+	if runtime.GOOS != "windows" && os.Getuid() != 0 {
+		os.Chmod(filepath.Join(dir, "a.trak"), 0)
+		if e := list()["a.trak"]; e.Error == "" {
+			t.Errorf("a file it can't read: %+v", e)
+		}
+		os.Chmod(filepath.Join(dir, "a.trak"), 0o644)
+		if e := list()["a.trak"]; e.Error != "" || e.Desc == "" {
+			t.Errorf("once it can: %+v", e)
+		}
+	}
+	waitServed(t, s, "old.trak")
+	s.old.busy.Wait()
+	first := list()["old.trak"].Desc
+	// The file is replaced by another: until its copy is made, the old one is served.
+	os.WriteFile(filepath.Join(dir, "old.trak"), oldVector(t, "004-nested.trak"), 0o644)
+	later := time.Now().Add(time.Hour)
+	os.Chtimes(filepath.Join(dir, "old.trak"), later, later)
+	list()
+	s.old.busy.Wait()
+	if got := list()["old.trak"].Desc; got == first || got == "" {
+		t.Errorf("the replaced file is still described as %q", got)
+	}
+}
+
+// While a 1.2 file's copy is made again and again, a request always gets a copy: the
+// old one is not deleted between the moment it is picked and the moment it is opened.
+func TestServeOldOpenWhileReplaced(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "old.trak")
+	os.WriteFile(src, oldVector(t, "001-ci.trak"), 0o644)
+	s, _ := newServer(dir, t.TempDir())
+	defer s.old.busy.Wait()
+	waitServed(t, s, "old.trak")
+	s.old.opening = func() { time.Sleep(time.Millisecond) } // a wider window for a deletion
+	stop := time.Now().Add(2 * time.Second)
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for time.Now().Before(stop) {
+				res := fetch(t, s, "GET", "/viewer/api/read?path=old.trak&r=0+5", nil)
+				if c := res.StatusCode; c != 200 {
+					body, _ := io.ReadAll(res.Body)
+					t.Errorf("status %d: %s", c, body)
+					return
+				}
+			}
+		}()
+	}
+	for i := 1; time.Now().Before(stop); i++ {
+		at := time.Now().Add(time.Duration(i) * time.Minute)
+		os.Chtimes(src, at, at)
+		time.Sleep(20 * time.Millisecond) // a conversion takes a few ms
+	}
+	wg.Wait()
+}

@@ -203,8 +203,8 @@ func (s *server) describeOnce(name string, info os.FileInfo) (desc, problem stri
 		return d[0], d[1]
 	}
 	desc, problem, final := s.describe(name)
-	if !final {
-		return desc, problem // a 1.2 file's copy isn't ready yet
+	if now, err := os.Stat(name); !final || err != nil || now.Size() != info.Size() || !now.ModTime().Equal(info.ModTime()) {
+		return desc, problem // not the answer for the file as it was listed, for good
 	}
 	s.mu.Lock()
 	if len(s.descs) > 4096 {
@@ -215,41 +215,53 @@ func (s *server) describeOnce(name string, info os.FileInfo) (desc, problem stri
 	return desc, problem
 }
 
-// describe returns a file's description from its schema, and whether that is final:
-// it isn't while a 1.2 file's copy is being made.
+// describe returns a file's description from its schema, and whether that is final,
+// the file's as it is: it isn't while a 1.2 file's copy is being made, and an error
+// in opening or reading it may pass.
 func (s *server) describe(name string) (desc, problem string, final bool) {
 	var f *trak.File
 	if isOld(name) {
-		c, msg, failed := s.old.open(name) // starts the conversion, so it is ready sooner
+		c, msg, failed, now := s.old.openNow(name) // starts the conversion, so it is ready sooner
 		switch {
 		case failed:
-			return "", msg, true
+			return "", msg, now
 		case c == nil:
 			return msg, "", false
 		}
 		defer c.Close()
+		final = now
 		st, err := c.Stat()
 		if err != nil {
 			return "", err.Error(), false
 		}
 		if f, err = trak.NewFile(c, st.Size()); err != nil {
-			return "", err.Error(), true
+			return "", err.Error(), false
 		}
 	} else {
 		var err error
 		if f, err = trak.Open(name); err != nil {
-			return "", err.Error(), true
+			return "", err.Error(), isFormat(err)
 		}
+		final = true
 	}
 	defer f.Close()
 	if d := f.Damage(); d != nil {
-		return "", "damaged, so only the part before the damage is shown: " + d.Error(), true
+		return "", "damaged, so only the part before the damage is shown: " + d.Error(), final && isFormat(d)
 	}
 	sc := f.Schema()
 	if sc.Desc != "" {
-		return sc.Desc, "", true
+		return sc.Desc, "", final
 	}
-	return sc.Root.Desc, "", true
+	return sc.Root.Desc, "", final
+}
+
+// isFormat reports whether err is about what a file holds, not about reading it, so
+// that it stays the same until the file changes.
+func isFormat(err error) bool {
+	var fe *trak.FormatError
+	var ue *trak.UnsupportedVersionError
+	var se *trak.SchemaError
+	return errors.As(err, &fe) || errors.As(err, &ue) || errors.As(err, &se)
 }
 
 // open opens a .trak file under the root, or answers not found and returns nil.

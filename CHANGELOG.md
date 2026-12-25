@@ -22,6 +22,9 @@ is separate since trak 2.0.
   file gets the refusal. The converter's version is part of a copy's name, so a newer one
   makes the copies again. Servers sharing a cache each convert in a folder of their own.
   A copy is opened and deleted under one lock, so a request never gets one that is gone.
+  A server deletes only copies older than its own, and makes its copy again if it is
+  deleted. What a conversion left when its server stopped is removed while servers run.
+  The listing keeps no error that may pass, nor the description of a file's old state.
 - The browser test fails when no browser starts, where it cancelled its tests and passed.
 
 ## [2.0.0] - 2026-12-24
