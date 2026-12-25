@@ -1061,12 +1061,19 @@ func (f *File) damageIn(piece int) error {
 	// off whole; if a line ends it, that line is what is wrong.
 	next, version := from, f.st.version()
 	for {
-		line, start, err := tail.next()
+		line, start, part, err := tail.next()
 		if err != nil {
 			return err
 		}
 		if line == nil {
 			return nil
+		}
+		if part {
+			// What is left of a record may be in it: the rest of the line is not.
+			if hasRemains(line, version) {
+				return formatErr(next, "the file is damaged here: a record follows at byte %d", start)
+			}
+			continue
 		}
 		n := len(line)
 		end := start + int64(n)
@@ -1100,8 +1107,10 @@ func (f *File) damageIn(piece int) error {
 }
 
 // lines reads bytes of the file from start to end a line at a time, in pieces, into
-// one buffer. A line longer than maxLine is cut to its last maxLine/2 bytes: that is
-// where what is left of a record would be, and a record's own line is never that long.
+// one buffer. A line longer than maxLine is held in part: before all but its last
+// maxLine/2 bytes are let go, next returns what it holds so far, as part of a line,
+// for a look at it. A record's own line is never that long, so one that is in it,
+// whole or what is left of one, is seen whole in one part or the next.
 type lines struct {
 	f        *File
 	pos, end int64  // the next piece starts at pos
@@ -1109,17 +1118,24 @@ type lines struct {
 	buf      []byte // read and not yet returned, from start; in mem
 	start    int64
 	piece    int
+	shown    bool // the part held now was returned
 }
 
 const maxLine = 8 << 20
 
-// next returns the next line and where it starts: the last one may lack its LF. It
-// returns nil after the last. The line is good until the next call.
-func (t *lines) next() ([]byte, int64, error) {
+// next returns the next line and where it starts, and whether it is only the first
+// part of a line: the last one may lack its LF. It returns nil after the last. The
+// line is good until the next call.
+func (t *lines) next() ([]byte, int64, bool, error) {
 	for {
 		i := bytes.IndexByte(t.buf, '\n')
 		if i < 0 && t.pos < t.end {
 			if len(t.buf) > maxLine {
+				if !t.shown {
+					t.shown = true
+					return t.buf, t.start, true, nil
+				}
+				t.shown = false
 				cut := len(t.buf) - maxLine/2
 				t.buf, t.start = t.buf[cut:], t.start+int64(cut)
 			}
@@ -1130,7 +1146,7 @@ func (t *lines) next() ([]byte, int64, error) {
 			m := copy(t.mem[:cap(t.mem)], t.buf)
 			b := t.mem[:m+n]
 			if err := t.f.readInto(b[m:], t.pos); err != nil {
-				return nil, 0, err
+				return nil, 0, false, err
 			}
 			t.buf, t.pos = b, t.pos+int64(n)
 			continue
@@ -1139,11 +1155,11 @@ func (t *lines) next() ([]byte, int64, error) {
 			i = len(t.buf) - 1 // the last line, which was not finished
 		}
 		if i < 0 {
-			return nil, 0, nil
+			return nil, 0, false, nil
 		}
 		line, at := t.buf[:i+1], t.start
-		t.buf, t.start = t.buf[i+1:], t.start+int64(i+1)
-		return line, at, nil
+		t.buf, t.start, t.shown = t.buf[i+1:], t.start+int64(i+1), false
+		return line, at, false, nil
 	}
 }
 

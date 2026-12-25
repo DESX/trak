@@ -264,13 +264,31 @@ for (const [what, text, version] of [
   });
 }
 
-test("a long tail without LF costs damage() a bounded part of it at once", { timeout: 20_000 }, async () => {
+test("a long tail without LF costs damage() a bounded part of it at once", { timeout: 60_000 }, async () => {
   const head = counts(100);
-  const b = new Uint8Array(head.length + (20 << 20));
+  const b = new Uint8Array(head.length + (80 << 20));
   b.set(head);
   const f = await TrakFile.open(new BytesSource(b));
   assert.equal(f.version, 100);
-  const t0 = performance.now();
-  assert.equal(await f.damage(), null);
-  assert.ok(performance.now() - t0 < 5000, `damage() took ${Math.round(performance.now() - t0)} ms`);
+  const base = process.memoryUsage().arrayBuffers;
+  let peak = 0;
+  const watch = setInterval(() => (peak = Math.max(peak, process.memoryUsage().arrayBuffers - base)), 1);
+  try {
+    assert.equal(await f.damage(), null);
+  } finally {
+    clearInterval(watch);
+  }
+  peak = Math.max(peak, process.memoryUsage().arrayBuffers - base);
+  assert.ok(peak < 40 << 20, `damage() held ${peak >> 20} MB of an 80 MB tail`);
+});
+
+test("a finished record whose LF and the 9 MB after it are zeroed is damage, not a torn end", { timeout: 60_000 }, async () => {
+  const head = counts(300);
+  const text = new TextDecoder().decode(head);
+  const lf = text.indexOf("\n", text.indexOf("==[ a.250 ")); // the LF of the line of a.250, version 251
+  const b = new Uint8Array(lf + (9 << 20));
+  b.set(head.subarray(0, lf));
+  const f = await TrakFile.open(new BytesSource(b));
+  assert.equal(f.version, 250);
+  assert.ok(await f.damage(), "the record of version 251 is lost, and damage() says nothing");
 });

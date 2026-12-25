@@ -452,19 +452,30 @@ export class TrakFile {
     let next = from;
     let version = this.version;
     let lo = from; // where buf starts
-    let buf = new Uint8Array(0);
+    let mem = new Uint8Array(0); // the buffer, which buf is the start of
+    let buf = mem;
     for (let at = 0; lo + at < size; ) {
       let n = buf.indexOf(10, at) + 1;
       if (n === 0) {
         if (lo + buf.length < size) {
-          // A line longer than MAX_LINE is cut to its last half: what is left of a
-          // record would be there, and a record's own line is never that long.
-          if (buf.length - at > MAX_LINE) at = buf.length - MAX_LINE / 2;
-          const add = await this.blocks.read(lo + buf.length, Math.min(piece, size - lo - buf.length));
-          const joined = new Uint8Array(buf.length - at + add.length);
-          joined.set(buf.subarray(at));
-          joined.set(add, buf.length - at);
-          [lo, buf, at] = [lo + at, joined, 0];
+          // A line longer than MAX_LINE is held in part. Before all but its last half
+          // is let go, what is left of a record is looked for in it: a record's own
+          // line is never that long, so it is seen whole in one part or the next.
+          if (buf.length - at > MAX_LINE) {
+            if (hasRemains(latin1.decode(buf.subarray(at)), version)) {
+              return new FormatError(`the file is damaged here: a record follows at byte ${lo + at}`, next);
+            }
+            at = buf.length - MAX_LINE / 2;
+          }
+          const add = Math.min(piece, size - lo - buf.length);
+          const keep = buf.length - at;
+          if (mem.length < keep + add) {
+            const bigger = new Uint8Array(Math.max(2 * mem.length, keep + add, 1 << 16));
+            bigger.set(buf.subarray(at));
+            mem = bigger;
+          } else mem.copyWithin(0, at, buf.length);
+          mem.set(await this.blocks.read(lo + buf.length, add), keep);
+          [lo, buf, at] = [lo + at, mem.subarray(0, keep + add), 0];
           continue;
         }
         n = buf.length; // the last line, which was not finished

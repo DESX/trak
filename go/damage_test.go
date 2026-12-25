@@ -470,3 +470,31 @@ func TestLongTailInPieces(t *testing.T) {
 		t.Errorf("after 80 MB of zeros, Damage allocated %d MB", n>>20)
 	}
 }
+
+// A finished record whose LF and the more than 8 MiB after it were zeroed is lost if
+// the file is cut there: what is left of it must count as damage, however long the
+// line it now ends.
+func TestZeroedAfterRecord(t *testing.T) {
+	name := temp(t)
+	w := create(t, name, countSchema, 1<<30)
+	big := strings.Repeat("all work and no play\n", 1<<10) // 21 KB a value
+	for i := 0; i < 600; i++ {
+		app(t, w, "t", big)
+	}
+	w.Close()
+	b, _ := os.ReadFile(name)
+	// The LF of a record's line about 10 MB before the end.
+	at := bytes.LastIndex(b[:len(b)-10<<20], []byte("\n==[ t."))
+	lf := at + 1 + bytes.IndexByte(b[at+1:], '\n')
+	clear(b[lf:])
+	os.WriteFile(name, b, 0o644)
+	f, err := Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Damage() == nil {
+		t.Errorf("the record ending at %d, of %d bytes, is lost and Damage says nothing", lf, len(b))
+	}
+	f.Close()
+	refused(t, name)
+}

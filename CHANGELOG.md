@@ -12,7 +12,8 @@ is separate since trak 2.0.
 ### Fixed
 
 - `File.Damage` and the JS `damage()` read what follows the last record in pieces, with
-  one buffer, and keep at most the last 4 MiB of a line longer than 8 MiB. A tail of 80 MB
+  one buffer. A line longer than 8 MiB is looked at for what is left of a record before
+  all but its last 4 MiB are let go. A tail of 80 MB
   without LF made Go allocate 80 MB at once; now 31 MB in all, and no more for a longer
   one (DECISIONS E44). `trak serve` keeps each file's description until it changes, so
   listing a folder doesn't look for damage each time.
