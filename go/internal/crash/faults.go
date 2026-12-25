@@ -100,7 +100,9 @@ func kill(a []string) {
 	show(res, first)
 }
 
-// torn: cut a file at every byte and open it, as a writer and as a reader.
+// torn [zeros]: cut a file at every byte and open it, as a writer and as a reader.
+// With zeros, the file keeps the size it was to have, as when that reaches the disk
+// before the data does.
 func torn(a []string) {
 	dir := temp()
 	defer os.RemoveAll(dir)
@@ -136,7 +138,16 @@ func torn(a []string) {
 			defer wg.Done()
 			f := filepath.Join(dir, fmt.Sprint(k))
 			for n := k; n <= len(full); n += 8 {
-				must(os.WriteFile(f, full[:n], 0o600))
+				b := append([]byte(nil), full[:n]...)
+				if len(a) > 0 {
+					for _, e := range ends {
+						if e.end > int64(n) {
+							b = append(b, make([]byte, e.end-int64(n))...)
+							break
+						}
+					}
+				}
+				must(os.WriteFile(f, b, 0o600))
 				want := int64(0)
 				for _, e := range ends {
 					if e.end <= int64(n) {
@@ -171,7 +182,7 @@ func torn(a []string) {
 		}(k)
 	}
 	wg.Wait()
-	fmt.Printf("torn at every byte of %d\n", len(full))
+	fmt.Printf("torn at every byte of %d %v\n", len(full), a)
 	show(res, first)
 }
 

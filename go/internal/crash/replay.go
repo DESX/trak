@@ -30,7 +30,7 @@ type op struct {
 var (
 	reCall    = regexp.MustCompile(`^(?:\[pid\s+)?(\d+)\]?\s+(.*)$`)
 	reResumed = regexp.MustCompile(`^<\.\.\. \w+ resumed>(.*)$`)
-	reOpen    = regexp.MustCompile(`^openat\([^,]+, "([^"]*)", [^)]*\)\s*= (\d+)`)
+	reOpen    = regexp.MustCompile(`^openat\([^,]+, "([^"]*)", O_RDWR[^)]*\)\s*= (\d+)`) // the writer's, not a reader's
 	rePwrite  = regexp.MustCompile(`^pwrite64\((\d+), "([^"]*)", \d+, (\d+)\)\s*= (-?\d+)`)
 	reWrite   = regexp.MustCompile(`^write\(1, "([^"]*)", \d+\)\s*= \d+`)
 	reTrunc   = regexp.MustCompile(`^ftruncate\((\d+), (\d+)\)\s*= 0`)

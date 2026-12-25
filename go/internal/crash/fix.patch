@@ -1,0 +1,111 @@
+--- a/go/writer.go
++++ b/go/writer.go
+@@ -204,6 +204,9 @@
+ 
+ func (w *Writer) write(b []byte) error {
+ 	hold := w.bulk || w.group != nil
++	if !hold && w.opt.Sync {
++		return w.commitBytes(b)
++	}
+ 	if err := w.out.write(b, hold); err != nil {
+ 		return err
+ 	}
+@@ -213,6 +216,34 @@
+ 	return w.sync()
+ }
+ 
++// commitBytes makes b durable so that a crash leaves all of it or none that counts:
++// if it covers more than one page, its last byte, an LF, goes out alone.
++func (w *Writer) commitBytes(b []byte) error {
++	size := w.out.length()
++	undo := func(err error) error {
++		w.out.cut(size)
++		w.fail(err)
++		return err
++	}
++	n := len(b)
++	if size/4096 != (size+int64(n)-1)/4096 {
++		if err := w.out.write(b[:n-1], false); err != nil {
++			return err
++		}
++		if err := w.out.fh.Sync(); err != nil {
++			return undo(err)
++		}
++		b = b[n-1:]
++	}
++	if err := w.out.write(b, false); err != nil {
++		return undo(err)
++	}
++	if err := w.out.fh.Sync(); err != nil {
++		return undo(err)
++	}
++	return nil
++}
++
+ // sync is fsync when Options.Sync asks for it. If it fails, the bytes may or
+ // may not be there, so nothing can follow them.
+ func (w *Writer) sync() error {
+@@ -438,7 +469,14 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	if err := w.out.write(line, w.bulk); err != nil {
++	if w.opt.Sync && !w.bulk {
++		w.File.mu.Unlock()
++		err = w.commitBytes(line)
++		w.File.mu.Lock()
++	} else {
++		err = w.out.write(line, w.bulk)
++	}
++	if err != nil {
+ 		return err
+ 	}
+ 	w.newest.Store(x)
+@@ -540,7 +578,14 @@
+ 	if err := w.out.patch(last.Footer+1, '='); err != nil {
+ 		return err
+ 	}
+-	if !w.bulk {
++	if !w.bulk && w.opt.Sync && w.out.size > int64(len(w.out.held)) && len(w.out.held) > 0 {
++		held := append([]byte(nil), w.out.held...)
++		w.out.size -= int64(len(held))
++		w.out.held = w.out.held[:0]
++		if err := w.commitBytes(held); err != nil {
++			return err
++		}
++	} else if !w.bulk {
+ 		if err := w.out.flush(); err != nil {
+ 			return err
+ 		}
+--- a/go/file.go
++++ b/go/file.go
+@@ -1054,6 +1054,10 @@
+ 	if err != nil {
+ 		return err
+ 	}
++	tail = bytes.TrimRight(tail, "\x00") // the size reached the disk, the bytes didn't
++	if hole(tail, from) {
++		return nil
++	}
+ 	// Follow the records that chain on from the last valid one. Lines of a group
+ 	// that go on are passed over: if the group never ends, it is torn, and cut
+ 	// off whole; if a line ends it, that line is what is wrong.
+@@ -1095,6 +1099,18 @@
+ 	return nil
+ }
+ 
++// hole reports whether b, which starts at off, holds a sector that never reached the disk.
++func hole(b []byte, off int64) bool {
++	for at := 0; at < len(b); {
++		n := min(len(b)-at, int(512-(off+int64(at))%512))
++		if (n == 512 || at == 0) && len(bytes.Trim(b[at:at+n], "\x00")) == 0 {
++			return true
++		}
++		at += n
++	}
++	return false
++}
++
+ // hasRemains reports whether a line holds a record's line with a version after the
+ // given one, or what damage left of one: its version and time with a mark on either
+ // side, or its closing mark and letters. It may hold other bytes too, if the LF

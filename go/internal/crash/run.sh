@@ -18,11 +18,11 @@ rec small sync one 300 400 512 1 & rec large sync one 150 12000 512 1 &
 rec group sync group 100 6000 512 1 & rec bulk sync bulk 60 8000 512 1 &
 wait
 rec index sync one 4300 60 512 200 & rec big sync biggroup 6 0 300 1 & rec nosync nosync mix 60 8000 4000 1 &
-bad eio1 one 6 & bad eio2 group 6 &
+bad eio1 one 6 & bad eio2 group 6 & bad eio3 one 9 & bad eio4 one 11 & bad eio5 one 13 &
 wait
 for m in one group bulk mix; do for s in sync nosync; do "$C" kill ${SECS:-15} $s $m >"$D/out.kill-$m-$s" 2>&1 & done; done
 wait
-"$C" torn >"$D/out.torn" 2>&1 & "$C" lock ${SECS:-15} >"$D/out.lock" 2>&1 &
+"$C" torn >"$D/out.torn" 2>&1 & "$C" torn zeros >"$D/out.zeros" 2>&1 & "$C" lock ${SECS:-15} >"$D/out.lock" 2>&1 &
 "$C" follow ${SECS:-15} >"$D/out.follow" 2>&1 &
 "$C" copy ${SECS:-15} mix 4096 >"$D/out.copy1" 2>&1 & "$C" copy ${SECS:-15} biggroup 131072 >"$D/out.copy2" 2>&1 &
 wait
