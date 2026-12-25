@@ -70,6 +70,8 @@ The three questions left for review were settled on 2026-12-24 by the build agen
 
 **E29. Structs are matched to fields by name in any case, or by a tag.** Lists stay out of a written struct, since their items are separate appends; read, a list of values gives its current value and any list can be a `*List`. An enum that is `""` is left out when written, so it takes its default: `""` is never a word, and the zero value of a Go string would otherwise be an error.
 
+**E45. The cookbook's examples are run from the Markdown itself.** [COOKBOOK.md](COOKBOOK.md) is for a newcomer, so each block in it must be what you get. A test reads each kind of block from the file: a ```go block must be a run of lines of `go/cookbook_test.go`, whose examples go test runs and checks; a ```console block is run with sh, the test binary standing in for `trak`, and its output compared; a ```js block is run with Node and what it logs compared with its `// Output:`. Generating the Markdown from the tests was the other way, but then the prose and the code would live in two files that a reader of either can't see together. Go blocks are excerpts rather than whole programs, so that a recipe shows its point and not its setup; the setup is in the test file, a click away. The shell blocks use a sample already in the repository, `conformance/valid/011-group.trak`, because the command can't write a file; they skip on Windows. A line ending in ` ...` matches by its start, for the time `check` prints.
+
 ## Viewer
 
 **E23. `tree:PATH@v` counts the file's versions,** for every object, since objects have none of their own now. ◂ and ▸ go to the nearest version that changed something in it.

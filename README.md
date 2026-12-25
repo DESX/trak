@@ -17,7 +17,7 @@ go run ./cmd/sophie-gen -q --size 5MB demo/demo.trak
 
 ./trak check demo/demo.trak
 ./trak get demo/demo.trak defaults
-./trak get demo/demo.trak defaults.model --at 100
+./trak get demo/demo.trak defaults.model.-1 --at 100   # a setting: its last item
 ./trak search demo/demo.trak "syntax error" --max 3
 ./trak serve demo
 ```
@@ -123,7 +123,7 @@ func main() {
 }
 ```
 
-There is also `Remove`, `AsOf` for a time, `Subscribe` for what changes, `Search`, `Together` for appends that must all be there after a crash or none, and `Decode` and `Items` to read items into Go structs. The whole API is in [docs/INTERFACE.md](docs/INTERFACE.md).
+There is also `Remove`, `AsOf` for a time, `Subscribe` for what changes, `Search`, `Together` for appends that must all be there after a crash or none, and `Decode` and `Items` to read items into Go structs. The whole API is in [docs/INTERFACE.md](docs/INTERFACE.md), and [docs/COOKBOOK.md](docs/COOKBOOK.md) has tested recipes for groups, history, following a file and recovering from damage.
 
 ## The CLI
 
@@ -137,9 +137,11 @@ go install github.com/desx/trak/go/cmd/trak@plateau-1
 | `trak stat FILE` | Sizes, and bytes per thousand appends |
 | `trak schema FILE` | Prints the schema |
 | `trak get FILE PATH [--at V]` | A value, a list's length, or an object's fields, now, at a version or at a time |
-| `trak search FILE TEXT [--under PATH]` | Finds text in values, newest first |
+| `trak search FILE TEXT [--under PATH] [--max N]` | Finds text in values, ignoring case, newest first; 100 hits unless `--max` says otherwise |
 | `trak convert OLD NEW` | Rewrites a trak 1.2 file as 2.0 |
 | `trak serve DIR [--addr A] [--prefix /p]` | The viewer, for the `.trak` files under DIR |
+
+The command only reads: files are made and appended to through the Go library. `.` is the root's path. `get` on a list prints how many items it has, so for a setting's current value ask for its last item: `trak get ci.trak builds.0.status.-1`. A setting with no items reads as its default, which `get` can't show; `trak schema` has it. `--at` takes a version, or a time such as `2026-11-13T09:00:06Z`; a time without `Z` or an offset is local. `check` fails on a file whose end a crash tore off, which readers and writers take in their stride. [docs/COOKBOOK.md](docs/COOKBOOK.md) has these, and recovering from damage, worked through.
 
 ## JavaScript
 
@@ -162,6 +164,7 @@ const before = await f.get("sessions.12.turns", await f.versionAsOf(Date.now() -
 - **Tabs.** The first tab is the root, as a tree. Right-click any list to open it as a **table**: one row per item, one column per leaf, nested objects as collapsible spanning headers. Or open it as a **tree** whose scrollbar steps through its items. An object's tree steps through the versions that changed it.
 - **Removed items** are left out of trees, and struck out in tables.
 - **Log.** The file as text, from any version.
+- **Follow.** A file is shown as it was when opened. The **Follow** button checks for new appends every 2 seconds.
 
 Every view has a URL. The viewer knows nothing about any schema: everything comes from the file, descriptions included. Its own version is in the status bar.
 
