@@ -17,7 +17,7 @@ go run ./cmd/sophie-gen -q --size 5MB demo/demo.trak
 
 ./trak check demo/demo.trak
 ./trak get demo/demo.trak defaults
-./trak get demo/demo.trak defaults.model --at 100
+./trak get demo/demo.trak defaults.model.-1 --at 100   # a setting: its last item
 ./trak search demo/demo.trak "syntax error" --max 3
 ./trak serve demo
 ```

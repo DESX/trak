@@ -37,8 +37,8 @@ w.Append(b.Path+".status", "failed") // change it: append to its list
 w.Append("name", "nightly")
 v = w.Latest()
 status, _ = v.Value(b.Path + ".status")
-name, _ := v.Text("name")
-fmt.Println(status, status.Default, name)
+title, _ := v.Text("name")
+fmt.Println(status, status.Default, title)
 
 _, err = w.Append(b.Path+".status", "broken")
 var ve *trak.ValueError
@@ -47,7 +47,7 @@ fmt.Println(errors.As(err, &ve), err)
 // builds.0 1 2026-11-13T09:00:01Z
 // running true
 // failed false nightly
-// true builds.0.status: "broken" is not one of running, ok, failed
+// true status: "broken" is not one of running, ok, failed
 ```
 
 `Value` on a list of values gives its current value; `Text` is the same as a string. A new object's lists start empty: append to `builds.0.status` after `builds.0` exists, not inside the map. A second `OpenWriter` on the same file, in any process, gets `trak.ErrLocked`.
@@ -224,8 +224,8 @@ w, err := trak.OpenWriter(name, "", nil)
 fmt.Println(err, w.Version())
 w.Close()
 // Output:
-// 1 the file is damaged here: a record follows at byte 331 (at byte 316)
-// true 316
+// 1 the file is damaged here: a record follows at byte 388 (at byte 372)
+// true 372
 // <nil> 1
 ```
 

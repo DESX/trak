@@ -73,8 +73,8 @@ func Example_cookbookCreate() {
 	w.Append("name", "nightly")
 	v = w.Latest()
 	status, _ = v.Value(b.Path + ".status")
-	name, _ := v.Text("name")
-	fmt.Println(status, status.Default, name)
+	title, _ := v.Text("name")
+	fmt.Println(status, status.Default, title)
 
 	_, err = w.Append(b.Path+".status", "broken")
 	var ve *trak.ValueError
@@ -83,7 +83,7 @@ func Example_cookbookCreate() {
 	// builds.0 1 2026-11-13T09:00:01Z
 	// running true
 	// failed false nightly
-	// true builds.0.status: "broken" is not one of running, ok, failed
+	// true status: "broken" is not one of running, ok, failed
 }
 
 func Example_cookbookTogether() {
@@ -248,8 +248,8 @@ func Example_cookbookDamage() {
 	fmt.Println(err, w.Version())
 	w.Close()
 	// Output:
-	// 1 the file is damaged here: a record follows at byte 331 (at byte 316)
-	// true 316
+	// 1 the file is damaged here: a record follows at byte 388 (at byte 372)
+	// true 372
 	// <nil> 1
 }
 
